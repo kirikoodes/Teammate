@@ -450,8 +450,9 @@ function M.harmonic_step(vel)
   local restrike = true                         -- AUTO : re-declenche a chaque mesure (progression rythmee)
   if M.mode == 3 then                          -- AUTO : progression programmee
     local pr = M.progs[M.prog_idx]
-    deg = ((pr[prog_pos] - 1) % L) + 1
-    prog_pos = (prog_pos % #pr) + 1
+    local pi = ((prog_pos - 1) % #pr) + 1       -- BORNE : la progression a pu changer (sinon pr[pi]=nil -> plante)
+    deg = ((pr[pi] - 1) % L) + 1
+    prog_pos = (pi % #pr) + 1
   elseif M.mode == 2 then                       -- FOLLOW : accord sur ta note (INPUT/IMPRO) ou deduit (MGEN)
     restrike = false                            -- pad tenu, ne re-declenche QUE si l'accord change
     if direct then
@@ -466,8 +467,9 @@ function M.harmonic_step(vel)
     end
   else                                          -- BLEND : trame AUTO, corrigee si l'oreille est nette
     local pr = M.progs[M.prog_idx]
-    local auto_deg = ((pr[prog_pos] - 1) % L) + 1
-    prog_pos = (prog_pos % #pr) + 1
+    local pi = ((prog_pos - 1) % #pr) + 1       -- BORNE : la progression a pu changer
+    local auto_deg = ((pr[pi] - 1) % L) + 1
+    prog_pos = (pi % #pr) + 1
     if tot < 0.75 then
       deg = auto_deg
     else
@@ -724,9 +726,10 @@ function M.enc(n, d)
       local flat  = (M.arp_dir < 5) and M.arp_dir or (4 + (M.prog_idx or 1))
       flat = util.clamp(flat + d, 1, 4 + nprog)
       if flat <= 4 then M.arp_dir = flat
-      else M.arp_dir = 5 ; M.prog_idx = flat - 4 end
+      else M.arp_dir = 5 ; M.prog_idx = flat - 4 ; M.arp_ci = 0 end   -- repart au debut de la progression
     elseif M.mode == 3 or M.mode == 4 then
       M.prog_idx = ((M.prog_idx - 1 + d) % #M.progs) + 1          -- AUTO/BLEND : choisit la progression
+      prog_pos = 1                                                -- repart au debut de la nouvelle progression
     else
       M.scale_idx = ((M.scale_idx - 1 + d) % #M.scale_names) + 1
     end
