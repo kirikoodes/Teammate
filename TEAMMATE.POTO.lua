@@ -435,8 +435,11 @@ niaka_cur_dev = 1                               -- device selectionne (page 23 N
 -- plusieurs devices (un canal par device). DEFAUT : chaque mode sort sur device 1 / canal 1
 -- (actif) -> il y a du son des le depart ; a ajuster ensuite par device.
 niaka_on = {} ; niaka_ch = {}
+-- COUCHES : une couche JOUE des qu'elle a >=1 device coche. Par defaut, SEULE la couche
+-- FOLLOW (mode 2) sort sur le device 1 -> comportement "un mode a la fois" d'origine.
+-- Cocher d'autres modes/devices (page ROUTE) les fait jouer EN MEME TEMPS, chacun sur son device.
 for _m = 1, 6 do niaka_on[_m] = {} ; niaka_ch[_m] = {}   -- 6 modes (dont GAMLN)
-  for _d = 1, 4 do niaka_on[_m][_d] = (_d == 1) ; niaka_ch[_m][_d] = 1 end
+  for _d = 1, 4 do niaka_on[_m][_d] = (_d == 1 and _m == 2) ; niaka_ch[_m][_d] = 1 end
 end
 niaka_route_dev = 1    -- device affiche/edite (page 23)
 niaka_route_cur = 1    -- mode sous le curseur (1-6)
@@ -592,7 +595,7 @@ local function midi_note_on(stream, note, vel)
   end
   -- NIAKABY (stream 7) : selon le mode courant, sort sur chaque device active, sur son canal.
   if stream == 7 then
-    local m = (niakaby and niakaby.mode) or 1
+    local m = (niakaby and (niakaby.active_route or niakaby.mode)) or 1   -- couche en cours de traitement -> son routing
     local list = {}
     for d = 1, 4 do
       local out = midi_outs[d]
@@ -4108,10 +4111,9 @@ function state_save()
       m_scale=metabolik.scale_idx, m_oct=metabolik.octave, m_dens=metabolik.density_idx,
       m_pers=metabolik.persona_idx, m_follow=metabolik.follow_amt, m_feed=metabolik.feed_idx,
       m_react=metabolik.react, m_infl=metabolik.influence_idx,
-      n_scale=niakaby.scale_idx, n_oct=niakaby.octave, n_chord=niakaby.chord_idx, n_src=niakaby.src,
-      n_mode=niakaby.mode, n_prog=niakaby.prog_idx, n_arpdir=niakaby.arp_dir, n_arprate=niakaby.arp_rate_idx, n_keyfrom=niakaby.key_from, n_harm=niakaby.harm_rate_idx, n_arpgate=niakaby.arp_gate,
-      n_seqon=niakaby.seq_on, n_seqlen=niakaby.seq_len, n_seqpat=niakaby.seq_pat, n_seqsw=niakaby.seq_swing,
-      n_gamscale=niakaby.gam_scale, n_gamirama=niakaby.gam_irama,
+      n_mode=niakaby.mode, n_src=niakaby.src,
+      n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
+      n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
     }
     tab.save(st, norns.state.data .. "state.data")
   end)
@@ -4238,17 +4240,28 @@ function state_load()
     metabolik.density_idx=g(st.m_dens,metabolik.density_idx) ; metabolik.persona_idx=g(st.m_pers,metabolik.persona_idx)
     metabolik.follow_amt=g(st.m_follow,metabolik.follow_amt) ; metabolik.feed_idx=g(st.m_feed,metabolik.feed_idx)
     metabolik.react=g(st.m_react,metabolik.react) ; metabolik.influence_idx=g(st.m_infl,metabolik.influence_idx)
-    niakaby.scale_idx=g(st.n_scale,niakaby.scale_idx) ; niakaby.octave=g(st.n_oct,niakaby.octave)
-    niakaby.chord_idx=g(st.n_chord,niakaby.chord_idx)
-    niakaby.mode=g(st.n_mode,niakaby.mode) ; niakaby.prog_idx=g(st.n_prog,niakaby.prog_idx)
-    niakaby.prog_idx=util.clamp(niakaby.prog_idx or 1, 1, #niakaby.progs)   -- borne : la liste de progressions a pu changer
-    niakaby.arp_dir=g(st.n_arpdir,niakaby.arp_dir) ; niakaby.arp_rate_idx=g(st.n_arprate,niakaby.arp_rate_idx)
-    niakaby.key_from=g(st.n_keyfrom,niakaby.key_from) ; niakaby.harm_rate_idx=g(st.n_harm,niakaby.harm_rate_idx)
-    niakaby.arp_gate=g(st.n_arpgate,niakaby.arp_gate)
-    niakaby.gam_scale=g(st.n_gamscale,niakaby.gam_scale) ; niakaby.gam_irama=g(st.n_gamirama,niakaby.gam_irama)
-    if st.n_seqon~=nil then niakaby.seq_on=st.n_seqon end
-    niakaby.seq_len=g(st.n_seqlen,niakaby.seq_len) ; niakaby.seq_swing=g(st.n_seqsw,niakaby.seq_swing)
-    if type(st.n_seqpat)=="table" then niakaby.seq_pat=st.n_seqpat end
+    niakaby.mode=util.clamp(g(st.n_mode,niakaby.mode) or 2, 1, #niakaby.mode_names)   -- couche EDITEE
+    if type(st.n_layers)=="table" and niakaby.restore_state then
+      niakaby.restore_state(st.n_layers)                               -- COUCHES : reglages PAR mode
+    elseif st.n_prog or st.n_scale then                                -- compat anciennes sauvegardes (mono-mode -> couche editee)
+      niakaby.scale_idx=g(st.n_scale,niakaby.scale_idx) ; niakaby.octave=g(st.n_oct,niakaby.octave)
+      niakaby.chord_idx=g(st.n_chord,niakaby.chord_idx) ; niakaby.prog_idx=util.clamp(g(st.n_prog,niakaby.prog_idx) or 1,1,#niakaby.progs)
+      niakaby.arp_dir=g(st.n_arpdir,niakaby.arp_dir) ; niakaby.arp_rate_idx=g(st.n_arprate,niakaby.arp_rate_idx)
+      niakaby.key_from=g(st.n_keyfrom,niakaby.key_from) ; niakaby.harm_rate_idx=g(st.n_harm,niakaby.harm_rate_idx)
+      niakaby.arp_gate=g(st.n_arpgate,niakaby.arp_gate)
+      niakaby.gam_scale=g(st.n_gamscale,niakaby.gam_scale) ; niakaby.gam_irama=g(st.n_gamirama,niakaby.gam_irama)
+      if st.n_seqon~=nil then niakaby.seq_on=st.n_seqon end
+      niakaby.seq_len=g(st.n_seqlen,niakaby.seq_len) ; niakaby.seq_swing=g(st.n_seqsw,niakaby.seq_swing)
+      if type(st.n_seqpat)=="table" then niakaby.seq_pat=st.n_seqpat end
+    end
+    -- MIGRATION (une seule fois) : ancien modele = un seul mode audible a la fois. Les sauvegardes
+    -- d'avant les couches avaient TOUS les modes coches sur le device 1 -> ne garder actif que la
+    -- couche qui jouait (n_mode), vider les autres rangees. L'utilisateur re-coche ce qu'il veut
+    -- faire jouer en parallele depuis la page ROUTE. Marque par n_layers_mig pour ne jamais recommencer.
+    if not st.n_layers_mig then
+      for m = 1, 6 do if m ~= niakaby.mode then for d = 1, 4 do niaka_on[m][d] = false end end end
+    end
+    if niakaby.use then niakaby.use(niakaby.mode) end
     if type(st.n_src)=="table" and niakaby.src then for k,v in pairs(st.n_src) do niakaby.src[k]=v end end
   end)
 end
@@ -4672,34 +4685,53 @@ function init()
   niakaby.note_off = function(note)      midi_note_off(7, note) end
   niakaby.metabo   = metabolik           -- lecture stress/croissance pour colorer les accords
   niakaby.mgen_key = function() return mgen_root, MGEN_SCALES[MGEN_SCALE_NAMES[mgen_scale_idx]] end  -- FOLLOW/AUTO/BLEND cales sur gamme+tonique MGEN
-  -- PROGRESSION NIAKABY (FOLLOW/AUTO/BLEND/ARP) : 1 pas harmonique par mesure, cale sur l'horloge (BPM MGEN / clock externe)
+  -- NIAKABY COUCHES PARALLELES : chaque mode est une couche independante (M.L[1..6]) avec ses
+  -- propres reglages ET son propre routing. Une couche JOUE des qu'elle a >=1 device coche
+  -- (niaka_on[m]) -> plusieurs modes peuvent tourner en meme temps, chacun vers son device/canal.
+  -- Le routing des note_on suit niakaby.active_route (= la couche en cours de traitement).
+  -- METABO / lead : une mesure (cale sur la couche editee) ; agit sur la couche editee.
   clock.run(function()
     while true do
-      clock.sync((niakaby.HARM_RATE and niakaby.HARM_RATE[niakaby.harm_rate_idx or 2]) or 4)   -- vitesse d'accord reglable
-      pcall(metabo_shape_niakaby)   -- METABO (organisme) remodele NIAKABY par mesure (si link on)
-      pcall(niaka_lead_sync)        -- NIAKABY lead -> MGEN se cale sur sa clef
-      if niakaby.on and niakaby.harmonic_step and (niakaby.mode or 1) ~= 1 then pcall(niakaby.harmonic_step, 78) end
+      local L = niakaby.L[niakaby.mode] or {}
+      clock.sync((niakaby.HARM_RATE and niakaby.HARM_RATE[L.harm_rate_idx or 2]) or 4)
+      pcall(metabo_shape_niakaby)
+      pcall(niaka_lead_sync)
     end
   end)
-
-  -- NIAKABY ARP : un pas d'arpege cale sur l'horloge au rythme choisi (mode ARP seulement)
-  clock.run(function()
-    while true do
-      local r = (niakaby.ARP_RATE and niakaby.ARP_RATE[niakaby.arp_rate_idx or 2]) or 0.5
-      clock.sync(r)
-      if niakaby.on then
-        local m = niakaby.mode or 1
-        if niakaby.seq_on and m ~= 1 and m ~= 6 and niakaby.seq_step then pcall(niakaby.seq_step, 96)  -- SEQ groove : ARP + FOLLOW/AUTO/BLEND
-        elseif m == 5 and niakaby.arp_tick then pcall(niakaby.arp_tick, 96) end             -- arpege uniforme (ARP sans seq)
+  -- Couches harmoniques FOLLOW(2)/AUTO(3)/BLEND(4) : 1 pas d'accord par mesure, au rythme PROPRE de la couche.
+  for _, mm in ipairs({ 2, 3, 4 }) do
+    clock.run(function()
+      while true do
+        local L = niakaby.L[mm]
+        clock.sync((niakaby.HARM_RATE and niakaby.HARM_RATE[L.harm_rate_idx or 2]) or 4)
+        if niakaby.on and niakaby.layer_active[mm] and niakaby.harmonic_step then
+          pcall(niakaby.harmonic_step, 78, mm)
+        end
       end
-    end
-  end)
-
-  -- NIAKABY GAMELAN : grille fine (doubles-croches) cale sur l'horloge master ; mode GAMLN seulement.
+    end)
+  end
+  -- Couches a grille rapide FOLLOW/AUTO/BLEND (SEQ) + ARP(5) : au rythme PROPRE de chaque couche.
+  for _, mm in ipairs({ 2, 3, 4, 5 }) do
+    clock.run(function()
+      while true do
+        local L = niakaby.L[mm]
+        clock.sync((niakaby.ARP_RATE and niakaby.ARP_RATE[L.arp_rate_idx or 3]) or 0.5)
+        if niakaby.on and niakaby.layer_active[mm] then
+          if mm == 5 then
+            if L.seq_on and niakaby.seq_step then pcall(niakaby.seq_step, 96, 5)
+            elseif niakaby.arp_tick then pcall(niakaby.arp_tick, 96, 5) end
+          else
+            if L.seq_on and niakaby.seq_step then pcall(niakaby.seq_step, 96, mm) end
+          end
+        end
+      end
+    end)
+  end
+  -- Couche GAMELAN(6) : grille fine (doubles-croches) calee sur l'horloge master.
   clock.run(function()
     while true do
-      clock.sync(1 / 4)   -- 16e de note = subdivision de base du gamelan
-      if niakaby.on and (niakaby.mode == 6) and niakaby.gamelan_tick then pcall(niakaby.gamelan_tick, 96) end
+      clock.sync(1 / 4)
+      if niakaby.on and niakaby.layer_active[6] and niakaby.gamelan_tick then pcall(niakaby.gamelan_tick, 96, 6) end
     end
   end)
 
@@ -4758,7 +4790,13 @@ function init()
       if s.metabo and meta_energy  > br and (meta_freq  or 0) > 30 then br=meta_energy ;  bf=meta_freq ;  bc=meta_freq * 3 ;  bfl=0.05 end
       if s.comp   and comp_rms     > br and (comp_freq  or 0) > 30 then br=comp_rms ;     bf=comp_freq ;  bc=comp_centroid ; bfl=comp_flatness end
       if s.mgen   and mgen_nenergy > br and (mgen_nfreq or 0) > 30 then br=mgen_nenergy ; bf=mgen_nfreq ; bc=mgen_nfreq * 3 ; bfl=0.05 end
-      niakaby.update(br, bf, bc, bfl, 1/30)
+      -- COUCHES : met a jour quelles couches jouent (>=1 device coche sur la page ROUTE)
+      for m = 1, (niakaby.NLAYERS or 6) do
+        local act = false
+        if niaka_on[m] then for d = 1, 4 do if niaka_on[m][d] then act = true break end end end
+        niakaby.layer_active[m] = act
+      end
+      if niakaby.layer_active[1] then niakaby.update(br, bf, bc, bfl, 1/30, 1) end   -- couche NOTE (si active)
       -- memoire harmonique (FOLLOW/BLEND) : l'INPUT nourrit le chroma une fois par hauteur distincte (equilibre avec les notes)
       if s.input and (cur_gate or 0) > 0.5 and (cur_freq or 0) > 30 then
         local im = freq_to_midi(cur_freq)
