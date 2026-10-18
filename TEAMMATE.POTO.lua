@@ -435,11 +435,11 @@ niaka_cur_dev = 1                               -- device selectionne (page 23 N
 -- plusieurs devices (un canal par device). DEFAUT : chaque mode sort sur device 1 / canal 1
 -- (actif) -> il y a du son des le depart ; a ajuster ensuite par device.
 niaka_on = {} ; niaka_ch = {}
-for _m = 1, 5 do niaka_on[_m] = {} ; niaka_ch[_m] = {}
+for _m = 1, 6 do niaka_on[_m] = {} ; niaka_ch[_m] = {}   -- 6 modes (dont GAMLN)
   for _d = 1, 4 do niaka_on[_m][_d] = (_d == 1) ; niaka_ch[_m][_d] = 1 end
 end
 niaka_route_dev = 1    -- device affiche/edite (page 23)
-niaka_route_cur = 1    -- mode sous le curseur (1-5)
+niaka_route_cur = 1    -- mode sous le curseur (1-6)
 midi_route[8] = {false, false, false, false}   -- PERU = stream 8 (grains gravitationnels)
 midi_ch[8]    = {8, 8, 8, 8}                    -- canal PERU par device
 peru_cur_dev  = 1                               -- device selectionne (page PERU MIDI)
@@ -624,7 +624,7 @@ local function midi_note_off(stream, note)
       local out = midi_outs[d]
       if out then
         local on = {}
-        for m = 1, 5 do if niaka_on[m] and niaka_on[m][d] then on[niaka_ch[m][d] or 1] = true end end
+        for m = 1, 6 do if niaka_on[m] and niaka_on[m][d] then on[niaka_ch[m][d] or 1] = true end end
         for c = 1, 16 do if on[c] then out:note_off(note, 0, c) end end
       end
     end
@@ -4111,6 +4111,7 @@ function state_save()
       n_scale=niakaby.scale_idx, n_oct=niakaby.octave, n_chord=niakaby.chord_idx, n_src=niakaby.src,
       n_mode=niakaby.mode, n_prog=niakaby.prog_idx, n_arpdir=niakaby.arp_dir, n_arprate=niakaby.arp_rate_idx, n_keyfrom=niakaby.key_from, n_harm=niakaby.harm_rate_idx, n_arpgate=niakaby.arp_gate,
       n_seqon=niakaby.seq_on, n_seqlen=niakaby.seq_len, n_seqpat=niakaby.seq_pat, n_seqsw=niakaby.seq_swing,
+      n_gamscale=niakaby.gam_scale, n_gamirama=niakaby.gam_irama,
     }
     tab.save(st, norns.state.data .. "state.data")
   end)
@@ -4224,9 +4225,9 @@ function state_load()
     if type(st.midi_ch)=="table" then for s=1,8 do if type(st.midi_ch[s])=="table" and midi_ch[s] then
       for d=1,4 do if st.midi_ch[s][d] then midi_ch[s][d]=st.midi_ch[s][d] end end end end end
     if type(st.midi_ch_audio)=="table" then for d=1,4 do if st.midi_ch_audio[d] then midi_ch_audio[d]=st.midi_ch_audio[d] end end end
-    if type(st.niaka_on)=="table" then for m=1,5 do if type(st.niaka_on[m])=="table" then
+    if type(st.niaka_on)=="table" then for m=1,6 do if type(st.niaka_on[m])=="table" then
       for d=1,4 do if st.niaka_on[m][d]~=nil then niaka_on[m][d]=st.niaka_on[m][d] end end end end end
-    if type(st.niaka_ch)=="table" then for m=1,5 do if type(st.niaka_ch[m])=="table" then
+    if type(st.niaka_ch)=="table" then for m=1,6 do if type(st.niaka_ch[m])=="table" then
       for d=1,4 do if st.niaka_ch[m][d] then niaka_ch[m][d]=st.niaka_ch[m][d] end end end end end
     meta_mgen_drive=g(st.meta_drive,meta_mgen_drive) ; meta_mgen_scope=g(st.meta_scope,meta_mgen_scope) ; meta_note_inf=g(st.meta_note,meta_note_inf)
     if st.nmeta_link~=nil then niaka_metabo_link=st.nmeta_link end
@@ -4244,6 +4245,7 @@ function state_load()
     niakaby.arp_dir=g(st.n_arpdir,niakaby.arp_dir) ; niakaby.arp_rate_idx=g(st.n_arprate,niakaby.arp_rate_idx)
     niakaby.key_from=g(st.n_keyfrom,niakaby.key_from) ; niakaby.harm_rate_idx=g(st.n_harm,niakaby.harm_rate_idx)
     niakaby.arp_gate=g(st.n_arpgate,niakaby.arp_gate)
+    niakaby.gam_scale=g(st.n_gamscale,niakaby.gam_scale) ; niakaby.gam_irama=g(st.n_gamirama,niakaby.gam_irama)
     if st.n_seqon~=nil then niakaby.seq_on=st.n_seqon end
     niakaby.seq_len=g(st.n_seqlen,niakaby.seq_len) ; niakaby.seq_swing=g(st.n_seqsw,niakaby.seq_swing)
     if type(st.n_seqpat)=="table" then niakaby.seq_pat=st.n_seqpat end
@@ -4685,10 +4687,19 @@ function init()
     while true do
       local r = (niakaby.ARP_RATE and niakaby.ARP_RATE[niakaby.arp_rate_idx or 2]) or 0.5
       clock.sync(r)
-      if niakaby.on and (niakaby.mode or 1) == 5 then
-        if niakaby.seq_on and niakaby.seq_step then pcall(niakaby.seq_step, 96)   -- SEQUENCEUR de groove (pattern + swing)
-        elseif niakaby.arp_tick then pcall(niakaby.arp_tick, 96) end               -- arpege uniforme
+      if niakaby.on then
+        local m = niakaby.mode or 1
+        if niakaby.seq_on and m ~= 1 and m ~= 6 and niakaby.seq_step then pcall(niakaby.seq_step, 96)  -- SEQ groove : ARP + FOLLOW/AUTO/BLEND
+        elseif m == 5 and niakaby.arp_tick then pcall(niakaby.arp_tick, 96) end             -- arpege uniforme (ARP sans seq)
       end
+    end
+  end)
+
+  -- NIAKABY GAMELAN : grille fine (doubles-croches) cale sur l'horloge master ; mode GAMLN seulement.
+  clock.run(function()
+    while true do
+      clock.sync(1 / 4)   -- 16e de note = subdivision de base du gamelan
+      if niakaby.on and (niakaby.mode == 6) and niakaby.gamelan_tick then pcall(niakaby.gamelan_tick, 96) end
     end
   end)
 
@@ -5232,7 +5243,7 @@ function key(n, z)
   if page == 22 then niakaby.key(n) ; redraw() ; return end
   if page == 62 then niakaby.seq_key(n) ; redraw() ; return end    -- SEQ : K3 on/off (K2 gere plus haut)
   if page == 23 then
-    if n == 2 then niaka_route_cur = (niaka_route_cur % 5) + 1             -- K2 : curseur mode (1..5)
+    if n == 2 then niaka_route_cur = (niaka_route_cur % 6) + 1             -- K2 : curseur mode (1..6)
     elseif n == 3 then                                                     -- K3 : active/coupe ce mode sur le device affiche
       local m = niaka_route_cur
       niaka_on[m][niaka_route_dev] = not niaka_on[m][niaka_route_dev]
@@ -6087,9 +6098,9 @@ function redraw()
     screen.level(15) ; screen.move(0, 8) ; screen.text("d" .. d .. " " .. dname)
     screen.level(6)  ; screen.move(126, 8) ; screen.text_right("E2 dev")
     screen.level(3)  ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
-    -- 5 modes : chacun -> actif ? + canal sur CE device
-    local ys = {20, 28, 36, 44, 52}
-    for m = 1, 5 do
+    -- 6 modes : chacun -> actif ? + canal sur CE device
+    local ys = {18, 25, 32, 39, 46, 53}
+    for m = 1, 6 do
       local sel = (m == niaka_route_cur)
       local on  = niaka_on[m][d]
       screen.level(sel and 15 or 4) ; screen.move(0, ys[m])

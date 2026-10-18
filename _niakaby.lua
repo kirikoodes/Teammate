@@ -42,8 +42,9 @@ M.on   = false
 M.thr  = 0.01       -- seuil de detection (mode NOTE)
 
 -- ===== MODES =====
-M.mode_names = { "NOTE", "FOLLOW", "AUTO", "BLEND", "ARP" }
+M.mode_names = { "NOTE", "FOLLOW", "AUTO", "BLEND", "ARP", "GAMLN" }
 M.mode = 2          -- FOLLOW par defaut
+-- GAMLN (6) : gamelan indonesien autonome (colotomique + balungan + interlock), cf plus bas.
 -- ARP (facon CHORDimist, Leestrument) : arpege l'accord deduit, PAS de nappe tenue. Direction + rythme.
 M.ARP_DIR_NAMES  = { "UP", "DOWN", "UP-DN", "RAND", "CHORD" }   -- CHORD : accords de la progression (comme AUTO) en pulse rythme
 M.ARP_RATE_NAMES = { "1/2", "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }   -- vitesse : lent -> rapide
@@ -436,7 +437,7 @@ end
 
 -- pas harmonique (appele a chaque mesure par le script principal, cale sur l'horloge)
 function M.harmonic_step(vel)
-  if not M.on or M.mode == 1 or M.mode == 5 then return end   -- NOTE et ARP : geres par M.update (suivi direct de la note)
+  if not M.on or M.mode == 1 or M.mode == 5 or M.mode == 6 then return end   -- NOTE/ARP : M.update ; GAMLN : M.gamelan_tick
   vel = vel or 78
   local root, sc = key_now() ; local L = #sc
   -- energie harmonique reellement entendue cette mesure (FOLLOW/BLEND)
@@ -479,9 +480,16 @@ function M.harmonic_step(vel)
       deg = (bs > math.max(as * 1.4, 1.5)) and best or auto_deg
     end
   end
-  -- ne re-declenche PAS un accord inchange (pad tenu -> ne casse pas le rythme) ; mais SI la tonique change (INPUT), rejoue
-  if restrike or deg ~= cur_deg or root ~= (M.cur_root or -999) or not sounding then
-    play_chord(deg, 0, vel, root, sc)
+  M.seq_chord = build_chord(deg, 0, root, sc)   -- accord courant, pour le SEQUENCEUR (rythme les accords)
+  if M.seq_on and M.mode ~= 5 then
+    -- SEQ actif en FOLLOW/AUTO/BLEND : c'est le sequenceur qui FRAPPE l'accord (rythme) ; ici on
+    -- met juste a jour l'accord courant, on ne le joue pas.
+    cur_deg = deg ; M.cur_root = root
+  else
+    -- ne re-declenche PAS un accord inchange (pad tenu -> ne casse pas le rythme) ; mais SI la tonique change (INPUT), rejoue
+    if restrike or deg ~= cur_deg or root ~= (M.cur_root or -999) or not sounding then
+      play_chord(deg, 0, vel, root, sc)
+    end
   end
   M.last_root = root + sc[((deg - 1) % L) + 1]
   for i = 0, 11 do M.chroma[i] = (M.chroma[i] or 0) * 0.35 end   -- oubli progressif
@@ -535,19 +543,23 @@ end
 -- Lit le pattern : espace = silence, joue = 1 note/accord d'arpege, double/triple = ratchet.
 -- Swing : retarde les pas pairs d'une fraction du pas. Ne joue qu'en mode ARP.
 function M.seq_step(vel)
-  if not M.on or M.mode ~= 5 then return end
+  if not M.on or M.mode == 1 then return end       -- NOTE : pas de sequenceur ; ARP + FOLLOW/AUTO/BLEND : oui
   local n = M.seq_len or 16 ; if n < 1 then n = 1 end
   M.seq_i = (M.seq_i % n) + 1
   local v = M.seq_pat[M.seq_i] ; if v == nil then v = 1 end
   if v <= 0 then return end                       -- espace (rest)
   local step = arp_step_sec()
+  local function hit()
+    if M.mode == 5 then M.arp_tick(vel or 96)                       -- ARP : une note d'arpege
+    else arp_fire_block(M.seq_chord or {}, vel or 96) end           -- FOLLOW/AUTO/BLEND : FRAPPE l'accord courant
+  end
   local function fire()
-    M.arp_tick(vel or 96)
+    hit()
     if v >= 2 and clock and clock.run then         -- DOUBLE/TRIPLE : ratchet
       clock.run(function()
         local hits = (v >= 3) and 2 or 1
         local gap  = step / (v >= 3 and 3 or 2)
-        for _ = 1, hits do clock.sleep(gap) ; M.arp_tick(vel or 96) end
+        for _ = 1, hits do clock.sleep(gap) ; hit() end
       end)
     end
   end
@@ -586,6 +598,157 @@ function M.seq_key(n, shift)
   end
 end
 
+-- =====================================================================
+-- MODE GAMELAN (6) : gamelan indonesien autonome.
+-- Principes appliques :
+--   * ACCORDAGES slendro (5 notes quasi-equidistantes) / pelog (7, inegaux),
+--     approximes au demi-ton le plus proche (MIDI).
+--   * STRUCTURE COLOTOMIQUE : le cycle (gongan) est ponctue par des instruments
+--     graves qui jouent de moins en moins souvent : gong ageng (1x/cycle) ->
+--     kenong (fin de chaque nongan) -> kempul (entre les kenong).
+--   * BALUNGAN : la melodie-noyau du saron, 1 note/temps, mouvement CONJOINT
+--     (petits intervalles) vers des notes-but (seleh) posees sur les kenong.
+--   * ELABORATION INTERLOCK (bonang/peking) facon mipil/imbal : va-et-vient
+--     rapide une octave au-dessus, qui ANTICIPE la note suivante.
+--   * IRAMA : le niveau de densite de l'elaboration (du calme au foisonnant).
+-- Tout sort via la routing NIAKABY (stream 7) ; les REGISTRES (octaves)
+-- separent les "instruments" sur un meme synthe.
+-- =====================================================================
+M.GAM_SCALES      = { "SLENDRO", "PELOG" }
+M.GAM_IRAMA_NAMES = { "LANCAR", "TANGGUNG", "DADI", "WILED" }   -- du plus calme au plus dense
+M.gam_scale  = 1
+M.gam_irama  = 2
+M.gam_oct    = 0
+M.gam_cycle  = 16        -- temps de balungan par gongan (cycle de gong)
+M.gam_balung = nil       -- melodie-noyau (degres de gamme)
+M.gam_seleh  = nil       -- notes-but (une par nongan)
+local GAM_SUB = 4        -- subdivisions (doubles-croches) par temps de balungan
+local gpulse  = 0        -- compteur de subdivisions dans le gongan
+
+local function gam_scale_tbl()
+  return M.scales[M.GAM_SCALES[M.gam_scale]] or M.scales.SLENDRO
+end
+
+-- degre (1..) -> note MIDI dans la gamme gamelan, au registre r (offset d'octave)
+local function gam_note(deg, r)
+  local sc = gam_scale_tbl() ; local L = #sc
+  local d = (deg or 1) - 1
+  local o = math.floor(d / L) ; local idx = (d % L) + 1
+  local n = (M.root or 48) + (M.gam_oct + (r or 0) + o) * 12 + sc[idx] + (M.transpose or 0)
+  while n < 12 do n = n + 12 end ; while n > 108 do n = n - 12 end
+  return n
+end
+
+-- une frappe gamelan : note_on + extinction apres 'ring' s (resonance par instrument)
+local function gam_fire(note, vel, ring)
+  if M.note_on then M.note_on(note, math.max(1, math.min(127, math.floor(vel or 80)))) end
+  if M.note_off and clock and clock.run then
+    local held = note ; local dur = ring or 0.3
+    clock.run(function() clock.sleep(dur) ; if M.note_off then M.note_off(held) end end)
+  end
+end
+
+-- genere une balungan idiomatique : 4 notes-but (seleh) reliees par mouvement conjoint.
+function M.gamelan_regen()
+  local sc = gam_scale_tbl() ; local L = #sc
+  local n = M.gam_cycle or 16
+  local goals = {} ; local g = math.random(L)
+  for k = 1, 4 do
+    goals[k] = g
+    local dir = (math.random(2) == 1) and 1 or -1
+    g = ((g - 1 + dir) % L) + 1
+  end
+  local b = {} ; local cur = goals[4]
+  local per = math.max(1, math.floor(n / 4))
+  for k = 1, 4 do
+    local goal = goals[k]
+    for j = 1, per do
+      local idx = (k - 1) * per + j
+      if j == per then cur = goal
+      elseif cur < goal then cur = cur + 1
+      elseif cur > goal then cur = cur - 1
+      else cur = ((cur - 1 + ((math.random(2) == 1) and 1 or -1)) % L) + 1 end
+      b[idx] = cur
+    end
+  end
+  -- complete si n n'est pas multiple de 4
+  for i = 1, n do if b[i] == nil then b[i] = goals[((i - 1) % 4) + 1] end end
+  M.gam_balung = b ; M.gam_seleh = goals ; gpulse = 0
+end
+
+-- un pas de gamelan (grille fine = doubles-croches), appele par le script principal.
+function M.gamelan_tick(vel)
+  if not M.on or M.mode ~= 6 then return end
+  if not M.gam_balung then M.gamelan_regen() end
+  local b = M.gam_balung ; local n = M.gam_cycle or 16
+  local total = n * GAM_SUB
+  local p = gpulse % total
+  local beat = math.floor(p / GAM_SUB)         -- temps de balungan (0..n-1)
+  local sub  = p % GAM_SUB                      -- subdivision dans le temps (0..GAM_SUB-1)
+  local nong = math.max(1, math.floor(n / 4))   -- longueur d'un nongan
+  local bv   = vel or 96
+
+  -- GONG AGENG : 1x par gongan (debut), tres grave, longue resonance
+  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) end
+  -- KENONG : fin de chaque nongan, sur la note-but
+  if sub == 0 and (beat % nong == nong - 1) then
+    local gi = math.floor(beat / nong) + 1
+    local gd = (M.gam_seleh and M.gam_seleh[gi]) or b[beat + 1]
+    gam_fire(gam_note(gd, -1), bv * 0.8, 1.5)
+  end
+  -- KEMPUL : au milieu du nongan (entre deux kenong)
+  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then
+    gam_fire(gam_note(b[beat + 1], -1), bv * 0.6, 1.1)
+  end
+  -- BALUNGAN (saron) : une note-noyau par temps
+  if sub == 0 then gam_fire(gam_note(b[beat + 1], 0), bv * 0.7, 0.45) end
+  -- ELABORATION interlock (bonang/peking) : va-et-vient rapide une octave au-dessus,
+  -- densite selon l'irama, avec anticipation de la note suivante (mipil).
+  local dens = ({ 0, 2, 4, 4 })[M.gam_irama] or 2
+  if dens > 0 and (GAM_SUB % dens == 0) then
+    local stepp = GAM_SUB / dens
+    if sub % stepp == 0 then
+      local k  = math.floor(sub / stepp)               -- 0..dens-1
+      local a  = b[beat + 1]
+      local nb = b[((beat + 1) % n) + 1]               -- note suivante
+      local pick = (k % 2 == 0) and a or nb
+      if dens >= 4 and k == dens - 1 then pick = nb end -- anticipe la note suivante
+      gam_fire(gam_note(pick, 1), bv * 0.42, 0.16)
+    end
+  end
+
+  gpulse = (gpulse + 1) % total
+end
+
+-- ecran du mode GAMELAN
+function M.redraw_gamelan()
+  screen.clear() ; screen.font_size(8)
+  screen.level(15) ; screen.move(2, 8) ; screen.text("GAMELAN")
+  screen.level(M.on and 13 or 5) ; screen.move(126, 8) ; screen.text_right(M.on and "ON" or "off")
+  screen.level(4)  ; screen.move(2, 20) ; screen.text("E2 gamme")
+  screen.level(15) ; screen.move(126, 20) ; screen.text_right(M.GAM_SCALES[M.gam_scale] or "?")
+  screen.level(4)  ; screen.move(2, 30) ; screen.text("E3 irama")
+  screen.level(15) ; screen.move(126, 30) ; screen.text_right(M.GAM_IRAMA_NAMES[M.gam_irama] or "?")
+  screen.level(4)  ; screen.move(2, 40) ; screen.text("K2 nouvelle balungan")
+  -- balungan + tete de lecture
+  local b = M.gam_balung
+  if b then
+    local n = M.gam_cycle or 16
+    local beat = math.floor((gpulse % (n * GAM_SUB)) / GAM_SUB)
+    local cw = math.max(2, math.floor(124 / n))
+    local L = #gam_scale_tbl()
+    for i = 1, n do
+      local x = 2 + (i - 1) * cw
+      local h = 2 + ((b[i] or 1) / math.max(1, L)) * 14
+      local cur = ((i - 1) == beat) and M.on
+      screen.level(cur and 15 or 6)
+      screen.rect(x, 58 - h, math.max(2, cw - 1), h) ; screen.fill()
+    end
+  end
+  screen.level(4) ; screen.move(2, 63) ; screen.text("K1 mode")
+  screen.update()
+end
+
 function M.redraw_seq()
   screen.clear() ; screen.font_size(8)
   screen.level(15) ; screen.move(0, 8) ; screen.text("NIAKABY SEQ")
@@ -593,7 +756,7 @@ function M.redraw_seq()
   -- infos : longueur + swing
   screen.level(4) ; screen.move(0, 18) ; screen.text("LEN " .. (M.seq_len or 16))
   screen.level(4) ; screen.move(60, 18) ; screen.text("SWING " .. math.floor((M.seq_swing or 0) * 100) .. "%")
-  if M.mode ~= 5 then screen.level(12) ; screen.move(126, 18) ; screen.text_right("mode ARP!") end
+  if M.mode == 1 then screen.level(12) ; screen.move(126, 18) ; screen.text_right("pas en NOTE") end   -- SEQ : tous modes sauf NOTE
   -- grille : 16 pas par rangee, 2 rangees (jusqu'a 32)
   local n = M.seq_len or 16
   local cw = 8
@@ -654,6 +817,7 @@ local NOTE_NM = { "C","C#","D","D#","E","F","F#","G","G#","A","A#","B" }
 local function note_name(n) return NOTE_NM[(n % 12) + 1] .. tostring(math.floor(n / 12) - 1) end
 
 function M.redraw()
+  if M.mode == 6 then return M.redraw_gamelan() end   -- GAMLN : ecran dedie
   screen.clear() ; screen.font_size(8)
   screen.level(15); screen.move(2, 8);  screen.text("NIAKABY")
   if M.hold then screen.level(15); screen.move(60, 8); screen.text("[HOLD]") end   -- gel : ignore l'input
@@ -730,6 +894,8 @@ function M.enc(n, d)
     elseif M.mode == 3 or M.mode == 4 then
       M.prog_idx = ((M.prog_idx - 1 + d) % #M.progs) + 1          -- AUTO/BLEND : choisit la progression
       prog_pos = 1                                                -- repart au debut de la nouvelle progression
+    elseif M.mode == 6 then
+      M.gam_scale = ((M.gam_scale - 1 + d) % #M.GAM_SCALES) + 1   -- GAMLN : slendro / pelog
     else
       M.scale_idx = ((M.scale_idx - 1 + d) % #M.scale_names) + 1
     end
@@ -738,6 +904,8 @@ function M.enc(n, d)
       M.arp_rate_idx = util.clamp(M.arp_rate_idx + d, 1, #M.ARP_RATE)       -- ARP : vitesse d'arpege
     elseif M.mode == 3 or M.mode == 4 then
       M.harm_rate_idx = util.clamp(M.harm_rate_idx + d, 1, #M.HARM_RATE)    -- AUTO/BLEND : vitesse d'accord
+    elseif M.mode == 6 then
+      M.gam_irama = util.clamp(M.gam_irama + d, 1, #M.GAM_IRAMA_NAMES)      -- GAMLN : densite d'elaboration (irama)
     else
       M.octave = util.clamp(M.octave + d, -2, 2)
     end
@@ -749,9 +917,10 @@ function M.key(n)
     M.on = not M.on
     if not M.on then release() end
   elseif n == 2 then
-    M.chord_idx = (M.chord_idx % #M.chord_names) + 1
+    if M.mode == 6 then M.gamelan_regen()        -- GAMLN : K2 regenere la balungan
+    else M.chord_idx = (M.chord_idx % #M.chord_names) + 1 end
   elseif n == 1 then
-    M.mode = (M.mode % #M.mode_names) + 1        -- K1 : cycle NOTE / FOLLOW / AUTO / BLEND
+    M.mode = (M.mode % #M.mode_names) + 1        -- K1 : cycle NOTE / FOLLOW / AUTO / BLEND / ARP / GAMLN
     prog_pos = 1 ; release()
   end
 end
