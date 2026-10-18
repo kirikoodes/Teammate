@@ -84,6 +84,7 @@ M.root      = 48         -- C3 : tonique de reference
 M.transpose = 0          -- transposition globale (pilotee par METABO)
 M.release_t = 0.28       -- chevauchement/release des notes sortantes
 M.sil_rel   = 0.45       -- silence avant de relacher l'accord en NOTE
+M.gam_tune_all = false   -- quand GAMLN joue : accorde MGEN + METABO + autres couches sur la gamme gamelan
 
 -- callbacks fournis par le script principal
 M.note_on  = nil    -- function(note, vel) : route via M.active_route (couche courante)
@@ -104,6 +105,7 @@ local function new_layer(m)
     arp_playing = nil, arp_block = nil, arp_ci = 0,
     harm_rate_idx = 2,
     gam_scale = 1, gam_irama = 2, gam_oct = 0, gam_cycle = 16,
+    gam_var = 0.3, gam_irama_eff = nil,       -- variation vivante (respiration d'irama) + densite effective courante
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
     seq_on = false, seq_len = 16, seq_pat = {}, seq_swing = 0.0,
@@ -329,6 +331,12 @@ end
 function M.enc_gate(d)
   M.cur = M.L[M.mode]
   M.cur.arp_gate = util.clamp((M.cur.arp_gate or 0.8) + d * 0.05, 0.05, 1.3)
+end
+
+-- GAMLN : quantite de variation vivante (K2 maintenu + E3 sur la page gamelan)
+function M.enc_gamvar(d)
+  local L = M.L[M.mode]
+  L.gam_var = util.clamp((L.gam_var or 0.3) + d * 0.05, 0, 1)
 end
 
 local function release(L)
@@ -663,7 +671,21 @@ function M.gamelan_tick(vel, m)
     gam_fire(gam_note(b[beat + 1], -1), bv * 0.6, 1.1)
   end
   if sub == 0 then gam_fire(gam_note(b[beat + 1], 0), bv * 0.7, 0.45) end       -- balungan (saron)
-  local dens = ({ 0, 2, 4, 4 })[L.gam_irama] or 2                               -- elaboration (bonang)
+  -- IRAMA VIVANT : la densite d'elaboration "respire" d'un gongan a l'autre (comme un vrai
+  -- gamelan qui ouvre/contracte), avec un accelerando facon kendang vers le gong, et des
+  -- rafales (imbal double) ponctuelles. Tout dose par gam_var (0 = fixe).
+  local var = L.gam_var or 0
+  if sub == 0 and beat == 0 then                                 -- debut du gongan : nouvelle respiration
+    if var > 0 and math.random() < var * 0.6 then
+      L.gam_irama_eff = util.clamp((L.gam_irama or 2) + (math.random(3) - 2), 1, #M.GAM_IRAMA_NAMES)
+    else
+      L.gam_irama_eff = L.gam_irama
+    end
+  end
+  local ir = L.gam_irama_eff or L.gam_irama or 2
+  if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end  -- accelerando vers le gong
+  local dens = ({ 0, 2, 4, 4 })[ir] or 2
+  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end       -- rafale imbal ponctuelle
   if dens > 0 and (GAM_SUB % dens == 0) then
     local stepp = GAM_SUB / dens
     if sub % stepp == 0 then
@@ -752,8 +774,11 @@ function M.redraw_gamelan()
   screen.level(4)  ; screen.move(2, 20) ; screen.text("E2 gamme")
   screen.level(15) ; screen.move(126, 20) ; screen.text_right(M.GAM_SCALES[L.gam_scale] or "?")
   screen.level(4)  ; screen.move(2, 30) ; screen.text("E3 irama")
-  screen.level(15) ; screen.move(126, 30) ; screen.text_right(M.GAM_IRAMA_NAMES[L.gam_irama] or "?")
-  screen.level(4)  ; screen.move(2, 40) ; screen.text("K2 nouvelle balungan")
+  screen.level(15) ; screen.move(74, 30) ; screen.text(M.GAM_IRAMA_NAMES[L.gam_irama] or "?")
+  -- VAR (K2+E3) + TUNE ALL (K2+E2) : accordage global sur le gamelan
+  screen.level(4)  ; screen.move(2, 40) ; screen.text("VAR " .. math.floor((L.gam_var or 0) * 100) .. "%")
+  screen.level(M.gam_tune_all and 15 or 4) ; screen.move(74, 40)
+  screen.text("TUNE ALL " .. (M.gam_tune_all and "ON" or "off"))
   local b = L.gam_balung
   if b then
     local n = L.gam_cycle or 16
@@ -762,13 +787,13 @@ function M.redraw_gamelan()
     local n_sc = #(gam_scale_tbl(L))
     for i = 1, n do
       local x = 2 + (i - 1) * cw
-      local h = 2 + ((b[i] or 1) / math.max(1, n_sc)) * 14
+      local h = 2 + ((b[i] or 1) / math.max(1, n_sc)) * 10
       local cur = ((i - 1) == beat) and M.on
       screen.level(cur and 15 or 6)
-      screen.rect(x, 58 - h, math.max(2, cw - 1), h) ; screen.fill()
+      screen.rect(x, 56 - h, math.max(2, cw - 1), h) ; screen.fill()
     end
   end
-  screen.level(4) ; screen.move(2, 63) ; screen.text("K1 mode")
+  screen.level(4) ; screen.move(2, 63) ; screen.text("K2 regen | K2+E2 tune | K2+E3 var")
   screen.update()
 end
 
@@ -848,7 +873,18 @@ function M.enc(n, d)
       L.prog_idx = ((L.prog_idx - 1 + d) % #M.progs) + 1
       L.prog_pos = 1
     elseif M.mode == 6 then
+      -- changement de gamme SANS saut : on garde le CONTOUR de la balungan en remappant les
+      -- degres proportionnellement a la nouvelle gamme -> le jeu continue, fluide (pas de reset).
+      local oldsc = M.scales[M.GAM_SCALES[L.gam_scale]] ; local oldL = (oldsc and #oldsc) or 5
       L.gam_scale = ((L.gam_scale - 1 + d) % #M.GAM_SCALES) + 1
+      local newsc = M.scales[M.GAM_SCALES[L.gam_scale]] ; local newL = (newsc and #newsc) or 5
+      local function remap(deg)
+        if oldL <= 1 then return 1 end
+        local r = ((deg or 1) - 1) / (oldL - 1)
+        return math.max(1, math.min(newL, math.floor(r * (newL - 1) + 0.5) + 1))
+      end
+      if type(L.gam_balung) == "table" then for i = 1, #L.gam_balung do L.gam_balung[i] = remap(L.gam_balung[i]) end end
+      if type(L.gam_seleh)  == "table" then for i = 1, #L.gam_seleh  do L.gam_seleh[i]  = remap(L.gam_seleh[i])  end end
     else
       L.scale_idx = ((L.scale_idx - 1 + d) % #M.scale_names) + 1
     end
@@ -922,6 +958,13 @@ function M.redraw_src()
   screen.update()
 end
 
+-- gamme + tonique ACTUELLES du gamelan (pour accorder MGEN/METABO/autres couches dessus)
+function M.gamelan_tuning()
+  local L = M.L[6]
+  local name = M.GAM_SCALES[L.gam_scale]
+  return M.scales[name], (M.root or 48) + (M.transpose or 0), name
+end
+
 -- ===== persistance des couches =====
 function M.save_state()
   local out = {}
@@ -931,7 +974,7 @@ function M.save_state()
       prog_idx=L.prog_idx, arp_dir=L.arp_dir, arp_rate_idx=L.arp_rate_idx,
       harm_rate_idx=L.harm_rate_idx, arp_gate=L.arp_gate, key_from=L.key_from,
       seq_on=L.seq_on, seq_len=L.seq_len, seq_pat=L.seq_pat, seq_swing=L.seq_swing,
-      gam_scale=L.gam_scale, gam_irama=L.gam_irama }
+      gam_scale=L.gam_scale, gam_irama=L.gam_irama, gam_var=L.gam_var }
   end
   return out
 end

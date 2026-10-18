@@ -190,7 +190,7 @@ local os8_pos_v3  = nil
 ---------------------------------------------------------------------
 -- MIDI GEN
 ---------------------------------------------------------------------
-local MGEN_SCALE_NAMES = {"MINOR","PHRYG","BLUES","DORIC","MAJOR","PENMIN","PENMAJ"}
+local MGEN_SCALE_NAMES = {"MINOR","PHRYG","BLUES","DORIC","MAJOR","PENMIN","PENMAJ","SLENDRO","PELOG"}
 local MGEN_SCALES = {
   MINOR  = {0,2,3,5,7,8,10},
   PHRYG  = {0,1,3,5,7,8,10},
@@ -199,6 +199,8 @@ local MGEN_SCALES = {
   MAJOR  = {0,2,4,5,7,9,11},
   PENMIN = {0,3,5,7,10},
   PENMAJ = {0,2,4,7,9},
+  SLENDRO = {0,2,5,7,9},            -- gamelan (pour TUNE ALL)
+  PELOG   = {0,1,3,7,8},
 }
 local MGEN_STYLE_NAMES = {"TECHNO","DnB","JUNGLE","AMAPIANO","2STEP","BRKN","DUMB","TRAP","DRIL","CLUB","KPOP","ORNTL","RAVE","TRNCE"}
 local MGEN_STYLE_DEF = {
@@ -3721,6 +3723,47 @@ function niaka_lead_sync()
   if type(sc) == "table" then for _, v in ipairs(sc) do if (v % 12) == 3 then minor = true break end end end
   mgen_scale_idx = minor and 1 or 5                -- MGEN : MINOR(1) / MAJOR(5)
 end
+-- ===== TUNE ALL : accorder MGEN + METABO + autres couches NIAKABY sur le gamelan =====
+-- Quand GAMELAN joue et que niakaby.gam_tune_all est ON, tout l'ecosysteme se cale sur la
+-- gamme (slendro/pelog) + la tonique du gamelan -> plus de clash, tout "sonne gamelan".
+gam_tune_sc = nil ; gam_tune_root = 48   -- gamme (intervalles) + tonique courantes du gamelan (pour quantifier METABO)
+-- quantifie une note MIDI sur la gamme gamelan courante (note la plus proche dans la gamme)
+function gam_quant(note)
+  local sc = gam_tune_sc ; if not sc or #sc == 0 then return note end
+  local root = gam_tune_root or 48
+  local best, bestd = note, 999
+  for o = -2, 2 do
+    for _, iv in ipairs(sc) do
+      local cand = root + o * 12 + iv
+      local dd = math.abs(cand - note)
+      if dd < bestd then bestd = dd ; best = cand end
+    end
+  end
+  return best
+end
+-- cale MGEN + les autres couches NIAKABY sur la gamme/tonique du gamelan (appele par mesure)
+function gamelan_tune_sync()
+  if not (niakaby and niakaby.gam_tune_all and niakaby.layer_active and niakaby.layer_active[6]) then
+    gam_tune_sc = nil ; return
+  end
+  if not niakaby.gamelan_tuning then return end
+  local sc, root, name = niakaby.gamelan_tuning()
+  if not sc then gam_tune_sc = nil ; return end
+  gam_tune_sc = sc ; gam_tune_root = root
+  -- MGEN : gamme slendro/pelog + tonique du gamelan (octave proche de C4)
+  local mi ; for i, nm in ipairs(MGEN_SCALE_NAMES) do if nm == name then mi = i break end end
+  if mi then mgen_scale_idx = mi end
+  mgen_root = 60 + ((root % 12 + 6) % 12) - 6
+  -- autres couches NIAKABY actives : gamme = gamelan (indices scale_names), tonique = NIAKA
+  local nidx ; for i, nm in ipairs(niakaby.scale_names) do if nm == name then nidx = i break end end
+  niakaby.root = 48 + (root % 12)
+  for m = 1, (niakaby.NLAYERS or 6) do
+    if m ~= 6 and niakaby.layer_active[m] and niakaby.L[m] then
+      if nidx then niakaby.L[m].scale_idx = nidx end
+      niakaby.L[m].key_from = 3                     -- NIAKA : utilise root + gamme imposes
+    end
+  end
+end
 -- "voyage" de progressions, du plus consonant au plus tendu/complexe (indices dans niakaby.progs)
 NMETA_JOURNEY = { 1, 2, 3, 13, 28, 6, 7, 21, 9, 29, 14, 15, 19, 31 }  -- calme->tendu : AUTH,POP,DOOWOP,SOUL,CANON,251,TURN,BOSSA,JAZZ7,CIRCLE,ANDAL,EPIC,DARK,FALL
 -- applique l'etat de METABO a NIAKABY (appele par mesure). Gate : link + METABO on.
@@ -4111,7 +4154,7 @@ function state_save()
       m_scale=metabolik.scale_idx, m_oct=metabolik.octave, m_dens=metabolik.density_idx,
       m_pers=metabolik.persona_idx, m_follow=metabolik.follow_amt, m_feed=metabolik.feed_idx,
       m_react=metabolik.react, m_infl=metabolik.influence_idx,
-      n_mode=niakaby.mode, n_src=niakaby.src,
+      n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all,
       n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
       n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
     }
@@ -4262,6 +4305,7 @@ function state_load()
       for m = 1, 6 do if m ~= niakaby.mode then for d = 1, 4 do niaka_on[m][d] = false end end end
     end
     if niakaby.use then niakaby.use(niakaby.mode) end
+    if st.n_gamtune~=nil then niakaby.gam_tune_all=st.n_gamtune end
     if type(st.n_src)=="table" and niakaby.src then for k,v in pairs(st.n_src) do niakaby.src[k]=v end end
   end)
 end
@@ -4668,6 +4712,7 @@ function init()
 
   -- AVATAR METABOLIK (mode METABO) : voix routee par la MATRICE (stream 6) + maj ~30 Hz
   metabolik.note_on  = function(note, vel)
+    if niakaby.gam_tune_all and gam_tune_sc then note = gam_quant(note) end   -- TUNE ALL : METABO sur la gamme gamelan
     midi_note_on(6, note, vel)
     niakaby.hear("metabo", note)                    -- memoire harmonique NIAKABY (si ecoute METABO)
     meta_freq = 440 * 2 ^ ((note - 69) / 12)        -- capture pour NIAKABY (source METABO)
@@ -4696,6 +4741,7 @@ function init()
       clock.sync((niakaby.HARM_RATE and niakaby.HARM_RATE[L.harm_rate_idx or 2]) or 4)
       pcall(metabo_shape_niakaby)
       pcall(niaka_lead_sync)
+      pcall(gamelan_tune_sync)      -- TUNE ALL : cale MGEN + autres couches sur le gamelan
     end
   end)
   -- Couches harmoniques FOLLOW(2)/AUTO(3)/BLEND(4) : 1 pas d'accord par mesure, au rythme PROPRE de la couche.
@@ -4984,7 +5030,10 @@ function enc(n, d)
     elseif page == 21 then
       metabolik.enc_feed(2, d)
     elseif page == 22 then
-      niakaby.enc(2, d)
+      if niak_k2_down and niakaby.mode == 6 then                 -- GAMLN : K2 maintenu + E2 = TUNE ALL on/off
+        niak_k2_moved = true
+        if d > 0 then niakaby.gam_tune_all = true elseif d < 0 then niakaby.gam_tune_all = false end
+      else niakaby.enc(2, d) end
     elseif page == 62 then
       if niak_seq_k2_down then niak_seq_k2_moved = true end
       niakaby.seq_enc(2, d, niak_seq_k2_down)                    -- SEQ : curseur pas (ou longueur si K2 maintenu)
@@ -5177,7 +5226,10 @@ function enc(n, d)
     elseif page == 21 then
       metabolik.enc_feed(3, d)
     elseif page == 22 then
-      if niak_k2_down and niakaby.enc_gate then niakaby.enc_gate(d) ; niak_k2_moved = true   -- K2 maintenu : GATE/sustain
+      if niak_k2_down then
+        niak_k2_moved = true
+        if niakaby.mode == 6 and niakaby.enc_gamvar then niakaby.enc_gamvar(d)   -- GAMLN : K2 maintenu + E3 = variation (VAR)
+        elseif niakaby.enc_gate then niakaby.enc_gate(d) end                     -- autres modes : GATE/sustain
       else niakaby.enc(3, d) end
     elseif page == 62 then
       if niak_seq_k2_down then niak_seq_k2_moved = true end
