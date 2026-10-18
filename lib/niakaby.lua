@@ -85,6 +85,8 @@ M.transpose = 0          -- transposition globale (pilotee par METABO)
 M.release_t = 0.28       -- chevauchement/release des notes sortantes
 M.sil_rel   = 0.45       -- silence avant de relacher l'accord en NOTE
 M.gam_tune_all = false   -- quand GAMLN joue : accorde MGEN + METABO + autres couches sur la gamme gamelan
+-- energie PAR SECTION du gamelan (0..1, pulse a chaque frappe, decroit cote main) -> sources CC/OSC
+M.gam_sect = { gong = 0, colo = 0, saron = 0, bonang = 0, suling = 0 }
 
 -- callbacks fournis par le script principal
 M.note_on  = nil    -- function(note, vel) : route via M.active_route (couche courante)
@@ -685,27 +687,29 @@ function M.gamelan_tick(vel, m)
   local a   = b[beat + 1]
   local nb  = b[((beat + 1) % n) + 1]
   local nsc = #(gam_scale_tbl(L))
+  local gs  = M.gam_sect                                     -- energie par section (sources CC/OSC)
 
   -- ================= STRUCTURE COLOTOMIQUE (ponctuation du cycle) =================
-  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) end                           -- GONG AGENG (debut du gongan)
-  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6) end -- GONG SUWUKAN (milieu)
+  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) ; gs.gong = 1 end              -- GONG AGENG (debut du gongan)
+  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6) ; gs.gong = math.max(gs.gong, 0.8) end -- GONG SUWUKAN (milieu)
   if sub == 0 and (beat % nong == nong - 1) then                                         -- KENONG (fin de nongan, note-but)
     local gi = math.floor(beat / nong) + 1
-    gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5)
+    gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5) ; gs.colo = 1
   end
   if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then                -- KEMPUL (entre les kenong)
-    gam_fire(gam_note(a, -1), bv * 0.58, 1.1)
+    gam_fire(gam_note(a, -1), bv * 0.58, 1.1) ; gs.colo = math.max(gs.colo, 0.7)
   end
-  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1) end        -- KETHUK (contretemps mat, bed rythmique)
+  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1) ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK (contretemps mat)
 
   -- ================= FAMILLE SARON (melodie-noyau sur 3 octaves) =================
   if sub == 0 then
     gam_fire(gam_note(a, 0),  bv * 0.72, 0.45)                                            -- SARON BARUNG (noyau)
     gam_fire(gam_note(a, -1), bv * 0.55, 0.7)                                             -- DEMUNG (octave en dessous, poids grave)
+    gs.saron = 1
   end
   if ir >= 2 and (sub == 0 or sub == 2) then                                             -- PEKING (octave au-dessus, double le balungan)
     local pk = (sub == 0) and a or nb                                                    -- 2e frappe anticipe la note suivante
-    gam_fire(gam_note(pk, 1), bv * 0.5, 0.2)
+    gam_fire(gam_note(pk, 1), bv * 0.5, 0.2) ; gs.saron = math.max(gs.saron, 0.7)
   end
 
   -- ================= ELABORATION (bonang) : simple -> KOTEKAN interlock 2 parties =================
@@ -714,16 +718,17 @@ function M.gamelan_tick(vel, m)
   if dens == 2 then                                                                      -- MIPIL simple (bonang barung seul)
     if sub % 2 == 0 then
       local k = math.floor(sub / 2)
-      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18)
+      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18) ; gs.bonang = 1
     end
   elseif dens >= 4 then                                                                  -- KOTEKAN : barung (polos) / panerus (sangsih) imbriques
     if sub % 2 == 0 then gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.42, 0.15)   -- polos : subdivisions paires, octave +1
     else                 gam_fire(gam_note((sub == 1) and nb or a, 2), bv * 0.36, 0.13) end -- sangsih : impaires, octave +2 -> ligne continue scintillante
+    gs.bonang = 1
   end
 
   -- ================= VOIX CHANTANTE (suling / gender) : flotte sur le haut, aux irama denses =================
   if ir >= 3 and sub == 0 and (beat % 2 == 0) then
-    gam_fire(gam_note(a, 2), bv * 0.3, 0.9)                                               -- note aigue tenue, "souffle"
+    gam_fire(gam_note(a, 2), bv * 0.3, 0.9) ; gs.suling = 1                               -- note aigue tenue, "souffle"
   end
 
   L.gpulse = (L.gpulse + 1) % total

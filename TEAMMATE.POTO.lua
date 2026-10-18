@@ -3134,7 +3134,8 @@ cc_cursor = 0          -- 0 = ligne OUT (device/canal), 1..16 = les CC
 CC_SRC    = { "OFF", "ENRG", "TENS", "ARC", "DENS", "STRS", "WIFI", "STYL", "LFO", "WALK", "MO1", "MO2", "MO3", "MO4",
               "IMPR", "POTO", "8OS", "MGEN", "AUD", "PERU", "NIAK", "MOVE",   -- tous les modes comme sources
               "MG1", "MG2", "MG3", "MG4", "MG5", "MG6", "MG7", "MG8",         -- pistes MGEN individuelles
-              "TIMB", "PTCH", "AGT" }                                          -- AUDIO -> CV : timbre, hauteur 1V/oct, gate
+              "TIMB", "PTCH", "AGT",                                          -- AUDIO -> CV : timbre, hauteur 1V/oct, gate
+              "GGONG", "GCOLO", "GSARO", "GBONG", "GSULI" }                   -- sections du GAMELAN : gong, colotomique, saron, bonang, suling
 cc_lanes  = {}         -- rempli dans init : { src, on, val, phase, walk } par CC
 
 -- ===== OSC OUT (page 45) : pilote un module externe en OSC (ex. HAT CV/Gate sur un Pi separe) =====
@@ -3284,6 +3285,12 @@ function cc_target(lane, i)
     end
     v = audio_pitch_cv or 0                                            -- tient la derniere hauteur pendant le silence
   elseif s == 33 then v = ((cur_rms or 0) > p_gate_thr) and 1 or 0     -- AGT : gate SNAPPY (amplitude brute, sans le hold de cur_gate)
+  -- ===== sections du GAMELAN (pulse a chaque frappe, decroit dans la boucle 30Hz) =====
+  elseif s == 34 then v = (niakaby.gam_sect and niakaby.gam_sect.gong)   or 0   -- GGONG : gongs
+  elseif s == 35 then v = (niakaby.gam_sect and niakaby.gam_sect.colo)   or 0   -- GCOLO : kenong/kempul/kethuk
+  elseif s == 36 then v = (niakaby.gam_sect and niakaby.gam_sect.saron)  or 0   -- GSARO : saron/demung/peking
+  elseif s == 37 then v = (niakaby.gam_sect and niakaby.gam_sect.bonang) or 0   -- GBONG : bonang (elaboration)
+  elseif s == 38 then v = (niakaby.gam_sect and niakaby.gam_sect.suling) or 0   -- GSULI : voix chantante
   end
   return math.max(0, math.min(1, v))
 end
@@ -4829,6 +4836,8 @@ function init()
       clock.sleep(1/30)
       meta_energy  = meta_energy  * 0.90   -- decay de l'energie METABO (suit ses silences)
       mgen_nenergy = mgen_nenergy * 0.88   -- decay de l'energie MGEN
+      if niakaby.gam_sect then local gs=niakaby.gam_sect   -- decay des sections gamelan (sources CC/OSC)
+        gs.gong=gs.gong*0.80 ; gs.colo=gs.colo*0.80 ; gs.saron=gs.saron*0.82 ; gs.bonang=gs.bonang*0.85 ; gs.suling=gs.suling*0.90 end
       for i = 1, 8 do mgen_ch[i].energy = (mgen_ch[i].energy or 0) * 0.88 end   -- decay activite par piste MG1-8
       -- sources actives (INPUT/METABO/COMP/MGEN, combinables) : on prend la plus FORTE
       local s = niakaby.src or { input = true }
