@@ -661,21 +661,10 @@ function M.gamelan_tick(vel, m)
   local nong = math.max(1, math.floor(n / 4))
   local bv   = vel or 96
 
-  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) end                 -- gong ageng
-  if sub == 0 and (beat % nong == nong - 1) then                               -- kenong
-    local gi = math.floor(beat / nong) + 1
-    local gd = (L.gam_seleh and L.gam_seleh[gi]) or b[beat + 1]
-    gam_fire(gam_note(gd, -1), bv * 0.8, 1.5)
-  end
-  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then      -- kempul
-    gam_fire(gam_note(b[beat + 1], -1), bv * 0.6, 1.1)
-  end
-  if sub == 0 then gam_fire(gam_note(b[beat + 1], 0), bv * 0.7, 0.45) end       -- balungan (saron)
-  -- IRAMA VIVANT : la densite d'elaboration "respire" d'un gongan a l'autre (comme un vrai
-  -- gamelan qui ouvre/contracte), avec un accelerando facon kendang vers le gong, et des
-  -- rafales (imbal double) ponctuelles. Tout dose par gam_var (0 = fixe).
+  -- IRAMA VIVANT : densite d'elaboration qui "respire" d'un gongan a l'autre + accelerando
+  -- facon kendang vers le gong + rafales ponctuelles. Dose par gam_var (0 = fixe).
   local var = L.gam_var or 0
-  if sub == 0 and beat == 0 then                                 -- debut du gongan : nouvelle respiration
+  if sub == 0 and beat == 0 then
     if var > 0 and math.random() < var * 0.6 then
       L.gam_irama_eff = util.clamp((L.gam_irama or 2) + (math.random(3) - 2), 1, #M.GAM_IRAMA_NAMES)
     else
@@ -683,19 +672,50 @@ function M.gamelan_tick(vel, m)
     end
   end
   local ir = L.gam_irama_eff or L.gam_irama or 2
-  if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end  -- accelerando vers le gong
+  if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end
+
+  local a   = b[beat + 1]
+  local nb  = b[((beat + 1) % n) + 1]
+  local nsc = #(gam_scale_tbl(L))
+
+  -- ================= STRUCTURE COLOTOMIQUE (ponctuation du cycle) =================
+  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) end                           -- GONG AGENG (debut du gongan)
+  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6) end -- GONG SUWUKAN (milieu)
+  if sub == 0 and (beat % nong == nong - 1) then                                         -- KENONG (fin de nongan, note-but)
+    local gi = math.floor(beat / nong) + 1
+    gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5)
+  end
+  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then                -- KEMPUL (entre les kenong)
+    gam_fire(gam_note(a, -1), bv * 0.58, 1.1)
+  end
+  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1) end        -- KETHUK (contretemps mat, bed rythmique)
+
+  -- ================= FAMILLE SARON (melodie-noyau sur 3 octaves) =================
+  if sub == 0 then
+    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45)                                            -- SARON BARUNG (noyau)
+    gam_fire(gam_note(a, -1), bv * 0.55, 0.7)                                             -- DEMUNG (octave en dessous, poids grave)
+  end
+  if ir >= 2 and (sub == 0 or sub == 2) then                                             -- PEKING (octave au-dessus, double le balungan)
+    local pk = (sub == 0) and a or nb                                                    -- 2e frappe anticipe la note suivante
+    gam_fire(gam_note(pk, 1), bv * 0.5, 0.2)
+  end
+
+  -- ================= ELABORATION (bonang) : simple -> KOTEKAN interlock 2 parties =================
   local dens = ({ 0, 2, 4, 4 })[ir] or 2
-  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end       -- rafale imbal ponctuelle
-  if dens > 0 and (GAM_SUB % dens == 0) then
-    local stepp = GAM_SUB / dens
-    if sub % stepp == 0 then
-      local k  = math.floor(sub / stepp)
-      local a  = b[beat + 1]
-      local nb = b[((beat + 1) % n) + 1]
-      local pick = (k % 2 == 0) and a or nb
-      if dens >= 4 and k == dens - 1 then pick = nb end
-      gam_fire(gam_note(pick, 1), bv * 0.42, 0.16)
+  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end               -- rafale
+  if dens == 2 then                                                                      -- MIPIL simple (bonang barung seul)
+    if sub % 2 == 0 then
+      local k = math.floor(sub / 2)
+      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18)
     end
+  elseif dens >= 4 then                                                                  -- KOTEKAN : barung (polos) / panerus (sangsih) imbriques
+    if sub % 2 == 0 then gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.42, 0.15)   -- polos : subdivisions paires, octave +1
+    else                 gam_fire(gam_note((sub == 1) and nb or a, 2), bv * 0.36, 0.13) end -- sangsih : impaires, octave +2 -> ligne continue scintillante
+  end
+
+  -- ================= VOIX CHANTANTE (suling / gender) : flotte sur le haut, aux irama denses =================
+  if ir >= 3 and sub == 0 and (beat % 2 == 0) then
+    gam_fire(gam_note(a, 2), bv * 0.3, 0.9)                                               -- note aigue tenue, "souffle"
   end
 
   L.gpulse = (L.gpulse + 1) % total
