@@ -99,6 +99,7 @@ local function new_layer(m)
   local L = {
     mode = m,
     scale_idx = 1, octave = 0, chord_idx = 1,
+    xpose = 0,                                -- transpose PAR COUCHE (demi-tons) : registre propre, pour harmoniser les couches entre elles (survit au TUNE ALL)
     prog_idx = 1, prog_pos = 1,
     arp_dir = 1, arp_rate_idx = 3, arp_oct = 2, arp_bounce = 1,
     arp_i = 1, arp_deg = nil, arp_octd = nil, arp_notes = nil,
@@ -235,13 +236,13 @@ local function build_chord(deg, oct, root, sc)
     local d   = (deg - 1) + st
     local o   = math.floor(d / n_sc)
     local idx = (d % n_sc) + 1
-    local n   = root + (L.octave + oct + o) * 12 + sc[idx] + (M.transpose or 0)
+    local n   = root + (L.octave + oct + o) * 12 + sc[idx] + (M.transpose or 0) + (L.xpose or 0)
     while n < 24  do n = n + 12 end
     while n > 100 do n = n - 12 end
     notes[#notes + 1] = n
   end
   for _, st in ipairs(shape) do add_step(st) end
-  local bass = root + (L.octave + oct - 1) * 12 + sc[((deg - 1) % n_sc) + 1] + (M.transpose or 0)
+  local bass = root + (L.octave + oct - 1) * 12 + sc[((deg - 1) % n_sc) + 1] + (M.transpose or 0) + (L.xpose or 0)
   while bass < 24 do bass = bass + 12 end
   notes[#notes + 1] = bass
   if M.metabo and M.metabo.on then
@@ -265,7 +266,7 @@ local function build_arp(deg, oct, root, sc)
       local d   = (deg - 1) + st
       local idx = (d % n_sc) + 1
       local oo  = math.floor(d / n_sc) + o + (oct or 0)
-      local n   = root + (L.octave + oo) * 12 + sc[idx] + (M.transpose or 0)
+      local n   = root + (L.octave + oo) * 12 + sc[idx] + (M.transpose or 0) + (L.xpose or 0)
       while n < 24 do n = n + 12 end ; while n > 100 do n = n - 12 end
       if not seen[n] then seen[n] = true ; notes[#notes + 1] = n end
     end
@@ -337,6 +338,13 @@ end
 function M.enc_gamvar(d)
   local L = M.L[M.mode]
   L.gam_var = util.clamp((L.gam_var or 0.3) + d * 0.05, 0, 1)
+end
+
+-- TRANSPOSE PAR COUCHE (K1 maintenu : E3 = octave, E2 = demi-ton) -> registre propre de la couche editee
+function M.enc_xpose(n, d)
+  local L = M.L[M.mode]
+  local step = (n == 3) and 12 or 1
+  L.xpose = util.clamp((L.xpose or 0) + d * step, -36, 36)
 end
 
 local function release(L)
@@ -608,7 +616,7 @@ local function gam_note(deg, r)
   local sc = gam_scale_tbl(L) ; local n_sc = #sc
   local d = (deg or 1) - 1
   local o = math.floor(d / n_sc) ; local idx = (d % n_sc) + 1
-  local n = (M.root or 48) + (L.gam_oct + (r or 0) + o) * 12 + sc[idx] + (M.transpose or 0)
+  local n = (M.root or 48) + (L.gam_oct + (r or 0) + o) * 12 + sc[idx] + (M.transpose or 0) + (L.xpose or 0)
   while n < 12 do n = n + 12 end ; while n > 108 do n = n - 12 end
   return n
 end
@@ -795,6 +803,8 @@ function M.redraw_gamelan()
   screen.level(15) ; screen.move(126, 20) ; screen.text_right(M.GAM_SCALES[L.gam_scale] or "?")
   screen.level(4)  ; screen.move(2, 30) ; screen.text("E3 irama")
   screen.level(15) ; screen.move(74, 30) ; screen.text(M.GAM_IRAMA_NAMES[L.gam_irama] or "?")
+  screen.level((L.xpose or 0) ~= 0 and 15 or 5) ; screen.move(126, 30)
+  screen.text_right("REG " .. string.format("%+d", L.xpose or 0))      -- K1 maintenu + E3 octave / E2 demi-ton
   -- VAR (K2+E3) + TUNE ALL (K2+E2) : accordage global sur le gamelan
   screen.level(4)  ; screen.move(2, 40) ; screen.text("VAR " .. math.floor((L.gam_var or 0) * 100) .. "%")
   screen.level(M.gam_tune_all and 15 or 4) ; screen.move(74, 40)
@@ -877,6 +887,9 @@ function M.redraw()
   for i, k in ipairs(M.src_keys) do if M.src[k] then on[#on + 1] = M.src_labels[i] end end
   screen.level(8); screen.move(2, 63)
   screen.text("ecoute " .. (#on > 0 and table.concat(on, "+") or "--"))
+  -- registre propre de la couche (K1 maintenu + E3 octave / E2 demi-ton)
+  screen.level((L.xpose or 0) ~= 0 and 15 or 5) ; screen.move(126, 63)
+  screen.text_right("REG " .. string.format("%+d", L.xpose or 0))
   screen.update()
 end
 
@@ -990,7 +1003,7 @@ function M.save_state()
   local out = {}
   for m = 1, M.NLAYERS do
     local L = M.L[m]
-    out[m] = { scale_idx=L.scale_idx, octave=L.octave, chord_idx=L.chord_idx,
+    out[m] = { scale_idx=L.scale_idx, octave=L.octave, chord_idx=L.chord_idx, xpose=L.xpose,
       prog_idx=L.prog_idx, arp_dir=L.arp_dir, arp_rate_idx=L.arp_rate_idx,
       harm_rate_idx=L.harm_rate_idx, arp_gate=L.arp_gate, key_from=L.key_from,
       seq_on=L.seq_on, seq_len=L.seq_len, seq_pat=L.seq_pat, seq_swing=L.seq_swing,

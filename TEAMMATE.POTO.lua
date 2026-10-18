@@ -3321,6 +3321,7 @@ peru_rmodes = { {src=0, amt=0}, {src=1, amt=0.5}, {src=1, amt=1.0}, {src=2, amt=
 peru_rmode  = 1
 peru_k2_down = false ; peru_k2_moved = false   -- K2 maintenu sur PERU = shift (E3 -> threshold SAMT)
 niak_k2_down = false ; niak_k2_moved = false   -- K2 maintenu sur NIAKABY = shift (E3 -> GATE/sustain arp)
+niak_k1_down = false ; niak_k1_moved = false   -- K1 maintenu sur NIAKABY = shift (E3 octave / E2 demi-ton = REGISTRE de la couche)
 niak_seq_k2_down = false ; niak_seq_k2_moved = false   -- K2 maintenu sur NIAKABY SEQ = shift (E2 len / E3 swing)
 PERU_RLBL   = { "OFF", "IN 50%", "IN 100%", "MB 50%", "MB 100%", "IM 50%", "IM 100%", "SM 50%", "SM 100%" }
 
@@ -5030,7 +5031,9 @@ function enc(n, d)
     elseif page == 21 then
       metabolik.enc_feed(2, d)
     elseif page == 22 then
-      if niak_k2_down and niakaby.mode == 6 then                 -- GAMLN : K2 maintenu + E2 = TUNE ALL on/off
+      if niak_k1_down and niakaby.enc_xpose then                 -- K1 maintenu + E2 = registre (demi-ton) de la couche
+        niak_k1_moved = true ; niakaby.enc_xpose(2, d)
+      elseif niak_k2_down and niakaby.mode == 6 then             -- GAMLN : K2 maintenu + E2 = TUNE ALL on/off
         niak_k2_moved = true
         if d > 0 then niakaby.gam_tune_all = true elseif d < 0 then niakaby.gam_tune_all = false end
       else niakaby.enc(2, d) end
@@ -5226,7 +5229,9 @@ function enc(n, d)
     elseif page == 21 then
       metabolik.enc_feed(3, d)
     elseif page == 22 then
-      if niak_k2_down then
+      if niak_k1_down and niakaby.enc_xpose then                                 -- K1 maintenu + E3 = registre (octave) de la couche
+        niak_k1_moved = true ; niakaby.enc_xpose(3, d)
+      elseif niak_k2_down then
         niak_k2_moved = true
         if niakaby.mode == 6 and niakaby.enc_gamvar then niakaby.enc_gamvar(d)   -- GAMLN : K2 maintenu + E3 = variation (VAR)
         elseif niakaby.enc_gate then niakaby.enc_gate(d) end                     -- autres modes : GATE/sustain
@@ -5309,6 +5314,11 @@ function key(n, z)
   if page == 22 and n == 2 then             -- NIAKABY : K2 tap = type d'accord ; maintenu + E3 = GATE/sustain
     if z == 1 then niak_k2_down = true ; niak_k2_moved = false
     else niak_k2_down = false ; if not niak_k2_moved then niakaby.key(2) end end
+    redraw() ; return
+  end
+  if page == 22 and n == 1 then             -- NIAKABY : K1 tap = cycle mode ; maintenu + E3/E2 = REGISTRE de la couche
+    if z == 1 then niak_k1_down = true ; niak_k1_moved = false
+    else niak_k1_down = false ; if not niak_k1_moved then niakaby.key(1) end end
     redraw() ; return
   end
   if page == 62 and n == 2 then             -- NIAKABY SEQ : K2 tap = cycle valeur du pas ; maintenu + E2/E3 = len/swing
