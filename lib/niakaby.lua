@@ -133,7 +133,6 @@ local function new_layer(m)
     gam_scale = 1, gam_irama = 2, gam_oct = 0, gam_cycle = 16,
     gam_var = 0.35, gam_irama_eff = nil,      -- VAR = quantite de "vie" (humanisation + arcs d'intensite)
     gam_int = 0.5, gam_intv = 0,              -- intensite courante (0..1) + sa vitesse (marche aleatoire a inertie)
-    gam_acc = 0,                              -- ANGSEL/KEBYAR : subdivisions restantes d'attaque d'ensemble a l'unisson
     gam_uni = false,                          -- PASSAGE UNISSON MELODIQUE (kebyar) : toggle live
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
@@ -757,15 +756,6 @@ function M.gamelan_tick(vel, m)
     return nil
   end
 
-  -- ===== ANGSEL / KEBYAR : attaque d'ensemble a l'unisson (menee par le kendang), puis retour au flot =====
-  -- Surgit de temps en temps (dose par VAR) sur l'avant-derniere pulsation d'une sous-phrase -> mene
-  -- vers l'appui (kenong/gong). Pendant l'unisson, tout l'ensemble frappe LA MEME note, fort et serre.
-  if sub == 0 and var > 0 and (L.gam_acc or 0) <= 0 and nong >= 2 then
-    if (beat % nong == nong - 2) and math.random() < 0.12 + var * 0.3 then L.gam_acc = GAM_SUB end
-  end
-  local acc_on = (L.gam_acc or 0) > 0
-  if acc_on then gam_dyn_cur = dyn + 0.28 end                 -- l'unisson frappe plus fort
-
   -- ================= KENDANG (tambour) : CHEF D'ORCHESTRE / metronome =================
   do
     local KD_DONG, KD_TAK, KD_TUK = 36, 40, 43
@@ -798,17 +788,6 @@ function M.gamelan_tick(vel, m)
   if L.gam_uni then
     -- PASSAGE UNISSON MELODIQUE : joue par sa propre coroutine (gam_unison_player), rien ici.
     -- (le flot interlocking est suspendu ; le colotomique continue de poser l'appui)
-  elseif acc_on then
-    -- ================= UNISSON (angsel/kebyar) : tout l'ensemble sur la MEME note, figure serree =================
-    if sub % 2 == 0 then
-      local un = a                                                                        -- note commune = balungan courant
-      gam_fire(gam_note(un, -1), bv * 0.85, 0.12, "saron")
-      gam_fire(gam_note(un, 0),  bv * 0.90, 0.12, "saron")
-      gam_fire(gam_note(un, 1),  bv * 0.70, 0.10, "bonang")
-      gam_fire(gam_note(un, 0),  bv * 0.60, 0.14, "gender")
-      gam_fire(40,               bv * 0.90, 0.10, "kendang")                              -- frappe de tambour a l'unisson
-      gs.saron = 1 ; gs.bonang = 1 ; gs.gender = 1 ; gs.kendang = 1
-    end
   else
     -- ================= FAMILLE SARON =================
     if sub == 0 then
@@ -844,8 +823,6 @@ function M.gamelan_tick(vel, m)
       gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1
     end
   end
-  if (L.gam_acc or 0) > 0 then L.gam_acc = L.gam_acc - 1 end   -- decompte de l'unisson
-
   L.gpulse = (L.gpulse + 1) % total
 end
 
