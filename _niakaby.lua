@@ -665,7 +665,9 @@ function M.gamelan_regen()
     end
   end
   for i = 1, n do if b[i] == nil then b[i] = goals[((i - 1) % 4) + 1] end end
-  L.gam_balung = b ; L.gam_seleh = goals ; L.gpulse = 0
+  -- on GARDE la tete de lecture (L.gpulse) : la nouvelle balungan enchaine depuis le pas courant,
+  -- sans remettre le cycle a zero -> pas de coupure. (gpulse vaut deja 0 sur une couche neuve.)
+  L.gam_balung = b ; L.gam_seleh = goals
 end
 
 function M.gamelan_tick(vel, m)
