@@ -133,7 +133,9 @@ local function new_layer(m)
     gam_scale = 1, gam_irama = 2, gam_oct = 0, gam_cycle = 16,
     gam_var = 0.35, gam_irama_eff = nil,      -- VAR = quantite de "vie" (humanisation + arcs d'intensite)
     gam_int = 0.5, gam_intv = 0,              -- intensite courante (0..1) + sa vitesse (marche aleatoire a inertie)
-    gam_uni = false,                          -- PASSAGE UNISSON MELODIQUE (kebyar) : toggle live
+    gam_uni = false,                          -- PASSAGE UNISSON MELODIQUE (kebyar) : intention (toggle)
+    gam_uni_active = false,                   -- unisson REELLEMENT en train de sonner (apres quantisation)
+    gam_uni_run = false,                      -- une coroutine player tourne deja
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
     seq_on = false, seq_len = 16, seq_pat = {}, seq_swing = 0.0,
@@ -766,7 +768,7 @@ function M.gamelan_tick(vel, m)
       gs.kendang = math.max(gs.kendang, 0.6)
     end
     local kf = P.kf or 0
-    if not L.gam_uni then                                                                                 -- (pendant l'unisson melodique, le kendang se tait : la coroutine mene)
+    if not L.gam_uni_active then                                                                          -- (pendant l'unisson melodique, le kendang se tait : la coroutine mene)
       if kf >= 1 and sub == half then gam_fire(KD_TAK, bv * 0.4, 0.1, "kendang") end                      -- contretemps
       if kf >= 2 and (sub == math.floor(GAM_SUB/4) or sub == math.floor(3*GAM_SUB/4)) then gam_fire(KD_TUK, bv * 0.33, 0.08, "kendang") end
       if kf >= 3 and (sub % 2 == 1) then gam_fire(KD_TUK, bv * 0.26, 0.06, "kendang") end                 -- roulement
@@ -785,9 +787,10 @@ function M.gamelan_tick(vel, m)
   end
   if sub == half and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
 
-  if L.gam_uni then
-    -- PASSAGE UNISSON MELODIQUE : joue par sa propre coroutine (gam_unison_player), rien ici.
-    -- (le flot interlocking est suspendu ; le colotomique continue de poser l'appui)
+  if L.gam_uni_active then
+    -- PASSAGE UNISSON MELODIQUE actif : joue par sa coroutine (gam_unison_player), rien ici.
+    -- (le flot interlocking est suspendu ; le colotomique continue de poser l'appui ; pendant la
+    --  quantisation d'entree gam_uni_active est encore faux -> le flot continue normalement)
   else
     -- ================= FAMILLE SARON =================
     if sub == 0 then
@@ -840,8 +843,17 @@ local GAM_UNI_CELLS = {
   { 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125 },  -- trait de triples-croches
 }
 local function gam_unison_player(L)
+  L.gam_uni_run = true
+  -- QUANTISATION D'ENTREE : on attend le prochain debut de mesure avant de basculer en unisson.
+  -- Pendant cette attente le flot normal continue (gam_uni_active encore faux) -> pas de trou, et
+  -- l'unisson entre "dans les temps". (toujours cale ensuite via clock.sync a chaque note.)
+  if clock and clock.sync then clock.sync(4) end
+  if L.gam_uni and M.on and L.mode == 6 then
+    L.gam_uni_active = true
+  else
+    L.gam_uni_run = false ; return                        -- retoggle off pendant l'attente -> on annule
+  end
   local deg = (L.gam_seleh and L.gam_seleh[1]) or 1
-  local first = true
   while L.gam_uni and M.on and L.mode == 6 do
     local cell = GAM_UNI_CELLS[math.random(#GAM_UNI_CELLS)]
     for ci, dur in ipairs(cell) do
@@ -865,17 +877,21 @@ local function gam_unison_player(L)
       gam_fire(gam_note(deg, 2),  v * 0.5,  dur * 0.55, "suling")
       if ci == 1 then gam_fire(36, v * 0.8, 0.1, "kendang") end   -- appui de tambour au debut de cellule
       if M.gam_sect then local gsU = M.gam_sect ; gsU.saron=1 ; gsU.bonang=1 ; gsU.gender=1 end
-      first = false
       if clock and clock.sync then clock.sync(dur) else break end
     end
   end
+  L.gam_uni_active = false
+  L.gam_uni_run = false
 end
 
--- bascule le passage unisson (toggle live)
+-- bascule le passage unisson (toggle live). ON : entre au prochain debut de mesure (quantise).
+-- OFF : la coroutine sort a la note suivante -> le flot reprend, cale sur la grille.
 function M.gam_toggle_unison()
   local L = M.L[6]
   L.gam_uni = not L.gam_uni
-  if L.gam_uni and clock and clock.run then clock.run(function() gam_unison_player(L) end) end
+  if L.gam_uni and not L.gam_uni_run and clock and clock.run then
+    clock.run(function() gam_unison_player(L) end)
+  end
 end
 
 -- mise a jour ~30 Hz (mode NOTE) ; m = couche a traiter
@@ -972,7 +988,8 @@ function M.redraw_gamelan()
       screen.rect(x, 56 - h, math.max(2, cw - 1), h) ; screen.fill()
     end
   end
-  if L.gam_uni then screen.level(15) ; screen.move(2, 50) ; screen.text(">>> UNISSON <<<") end   -- passage unisson actif
+  if L.gam_uni_active then screen.level(15) ; screen.move(2, 50) ; screen.text(">>> UNISSON <<<")       -- unisson en cours
+  elseif L.gam_uni then screen.level(8) ; screen.move(2, 50) ; screen.text("unisson... (se cale)") end  -- en attente du temps fort
   screen.level(4) ; screen.move(2, 63) ; screen.text("K2 regen  K1+K2 unisson  K2+E3 var")
   screen.update()
 end
