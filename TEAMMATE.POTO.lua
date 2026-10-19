@@ -4164,7 +4164,8 @@ function state_save()
       m_scale=metabolik.scale_idx, m_oct=metabolik.octave, m_dens=metabolik.density_idx,
       m_pers=metabolik.persona_idx, m_follow=metabolik.follow_amt, m_feed=metabolik.feed_idx,
       m_react=metabolik.react, m_infl=metabolik.influence_idx,
-      n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all, n_gamch=niakaby.gam_ch,
+      n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all,
+      n_gamch=niakaby.gam_ch, n_gamdev=niakaby.gam_dev, n_gamnote=niakaby.gam_note_ov,
       n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
       n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
     }
@@ -4316,7 +4317,9 @@ function state_load()
     end
     if niakaby.use then niakaby.use(niakaby.mode) end
     if st.n_gamtune~=nil then niakaby.gam_tune_all=st.n_gamtune end
-    if type(st.n_gamch)=="table" and niakaby.gam_ch then for k,v in pairs(st.n_gamch) do niakaby.gam_ch[k]=v end end
+    if type(st.n_gamch)=="table"   and niakaby.gam_ch      then for k,v in pairs(st.n_gamch)   do niakaby.gam_ch[k]=v end end
+    if type(st.n_gamdev)=="table"  and niakaby.gam_dev     then for k,v in pairs(st.n_gamdev)  do niakaby.gam_dev[k]=v end end
+    if type(st.n_gamnote)=="table" and niakaby.gam_note_ov then for k,v in pairs(st.n_gamnote) do niakaby.gam_note_ov[k]=v end end
     if type(st.n_src)=="table" and niakaby.src then for k,v in pairs(st.n_src) do niakaby.src[k]=v end end
   end)
 end
@@ -4739,21 +4742,33 @@ function init()
   -- NIAKABY (harmoniseur) : accords routes par la MATRICE (stream 7) + lien METABO
   -- note_on/off NIAKABY. 'section' (optionnel, gamelan) -> canal propre de la section si defini (>0),
   -- sinon routing normal de la couche. Permet d'envoyer chaque instrument gamelan sur un canal MIDI distinct.
-  niakaby.note_on  = function(note, vel, section)
-    local ch = section and niakaby.gam_ch and niakaby.gam_ch[section]
-    if ch and ch > 0 then
-      local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
-      for d = 1, 4 do if midi_outs[d] and niaka_on[6] and niaka_on[6][d] then midi_outs[d]:note_on(note, v, ch) end end
-      return
+  -- envoi gamelan par SECTION : device choisi (ou tous ceux de la couche), canal choisi (ou defaut),
+  -- note imposee (ou note melodique naturelle). Routing "parfait" par instrument.
+  local function gam_send(on, note, vel, section)
+    local chov = niakaby.gam_ch     and niakaby.gam_ch[section]     or 0
+    local dvov = niakaby.gam_dev    and niakaby.gam_dev[section]    or 0
+    local ntov = niakaby.gam_note_ov and niakaby.gam_note_ov[section] or -1
+    if chov <= 0 and dvov <= 0 and ntov < 0 then return false end   -- rien de personnalise -> routing normal
+    local outn = (ntov >= 0) and ntov or note
+    for d = 1, 4 do
+      if midi_outs[d] and niaka_on[6] and niaka_on[6][d] and (dvov == 0 or dvov == d) then
+        local ch = (chov > 0) and chov or (niaka_ch[6] and niaka_ch[6][d]) or 1
+        if on then
+          local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
+          midi_outs[d]:note_on(outn, v, ch)
+        else
+          midi_outs[d]:note_off(outn, 0, ch)
+        end
+      end
     end
+    return true
+  end
+  niakaby.note_on  = function(note, vel, section)
+    if section and gam_send(true, note, vel, section) then return end
     midi_note_on(7, note, vel)
   end
   niakaby.note_off = function(note, section)
-    local ch = section and niakaby.gam_ch and niakaby.gam_ch[section]
-    if ch and ch > 0 then
-      for d = 1, 4 do if midi_outs[d] and niaka_on[6] and niaka_on[6][d] then midi_outs[d]:note_off(note, 0, ch) end end
-      return
-    end
+    if section and gam_send(false, note, 0, section) then return end
     midi_note_off(7, note)
   end
   niakaby.metabo   = metabolik           -- lecture stress/croissance pour colorer les accords
