@@ -4744,6 +4744,7 @@ function init()
   -- sinon routing normal de la couche. Permet d'envoyer chaque instrument gamelan sur un canal MIDI distinct.
   -- envoi gamelan par SECTION : device choisi (ou tous ceux de la couche), canal choisi (ou defaut),
   -- note imposee (ou note melodique naturelle). Routing "parfait" par instrument.
+  local gam_active = {}    -- registre des notes gamelan REELLEMENT envoyees : "d:ch:note" -> compte
   local function gam_send(on, note, vel, section)
     local chov = niakaby.gam_ch     and niakaby.gam_ch[section]     or 0
     local dvov = niakaby.gam_dev    and niakaby.gam_dev[section]    or 0
@@ -4753,15 +4754,28 @@ function init()
     for d = 1, 4 do
       if midi_outs[d] and niaka_on[6] and niaka_on[6][d] and (dvov == 0 or dvov == d) then
         local ch = (chov > 0) and chov or (niaka_ch[6] and niaka_ch[6][d]) or 1
+        local key = d .. ":" .. ch .. ":" .. outn
         if on then
           local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
           midi_outs[d]:note_on(outn, v, ch)
+          gam_active[key] = (gam_active[key] or 0) + 1
         else
           midi_outs[d]:note_off(outn, 0, ch)
+          local c = (gam_active[key] or 0) - 1 ; gam_active[key] = (c > 0) and c or nil
         end
       end
     end
     return true
+  end
+  -- PANIC gamelan : coupe TOUTES les notes reellement envoyees (anti-notes bloquees quand on
+  -- change/retire le routing d'une section en plein jeu). Appele par le sous-menu ROUTE a chaque modif.
+  niakaby.gam_flush = function()
+    for key in pairs(gam_active) do
+      local d, ch, nt = key:match("^(%d+):(%d+):(%d+)$")
+      d = tonumber(d) ; ch = tonumber(ch) ; nt = tonumber(nt)
+      if d and midi_outs[d] then pcall(function() midi_outs[d]:note_off(nt, 0, ch) end) end
+    end
+    gam_active = {}
   end
   niakaby.note_on  = function(note, vel, section)
     if section and gam_send(true, note, vel, section) then return end
@@ -5396,6 +5410,7 @@ function key(n, z)
     elseif n == 3 then                                                     -- K3 : active/coupe ce mode sur le device affiche
       local m = niaka_route_cur
       niaka_on[m][niaka_route_dev] = not niaka_on[m][niaka_route_dev]
+      if m == 6 and niakaby.gam_flush then niakaby.gam_flush() end          -- gamelan : coupe les notes des sections (anti-blocage)
     end
     redraw() ; return
   end

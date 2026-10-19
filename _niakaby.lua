@@ -370,7 +370,7 @@ local function release(L)
   L.arp_playing = nil ; L.arp_block = nil
   L.cur_notes = {} ; L.sounding = false ; L.cur_deg = nil
 end
-function M.release() for m = 1, M.NLAYERS do release(M.L[m]) end end
+function M.release() for m = 1, M.NLAYERS do release(M.L[m]) end ; if M.gam_flush then M.gam_flush() end end
 
 local function play_chord(deg, oct, vel, root, sc)
   local L = M.cur
@@ -1038,6 +1038,7 @@ function M.gam_route_enc(n, d)
     elseif M.gam_fld == 2 then M.gam_ch[k]      = util.clamp((M.gam_ch[k] or 0) + d, 0, 16)        -- 0 = canal par defaut
     else                       M.gam_note_ov[k] = util.clamp((M.gam_note_ov[k] or -1) + d, -1, 127) -- -1 = melodique naturel
     end
+    if M.gam_flush then M.gam_flush() end                     -- coupe ce qui sonnait sur l'ancien routing (anti-note bloquee)
   end
 end
 
@@ -1049,6 +1050,7 @@ function M.gam_route_key(n)
     if     M.gam_fld == 1 then M.gam_dev[k] = 0
     elseif M.gam_fld == 2 then M.gam_ch[k] = 0
     else                       M.gam_note_ov[k] = -1 end
+    if M.gam_flush then M.gam_flush() end                     -- remise a zero : coupe tout ce qui sonnait
   end
 end
 
