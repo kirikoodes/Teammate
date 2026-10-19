@@ -4831,10 +4831,10 @@ function init()
       end
     end)
   end
-  -- Couche GAMELAN(6) : grille fine (doubles-croches) calee sur l'horloge master.
+  -- Couche GAMELAN(6) : grille fine (1/8 de temps = 8 subdivisions/temps) pour les irama denses.
   clock.run(function()
     while true do
-      clock.sync(1 / 4)
+      clock.sync(1 / 8)
       if niakaby.on and niakaby.layer_active[6] and niakaby.gamelan_tick then pcall(niakaby.gamelan_tick, 96, 6) end
     end
   end)

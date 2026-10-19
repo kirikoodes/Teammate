@@ -67,8 +67,21 @@ M.HARM_RATE_NAMES = { "2 mes", "1 mes", "1/2", "1 tps", "1/8", "1/8T", "1/16", "
 M.HARM_RATE       = { 8, 4, 2, 1, 0.5, 1/3, 0.25, 0.125 }
 
 M.GAM_SCALES      = { "SLENDRO", "PELOG" }
-M.GAM_IRAMA_NAMES = { "LANCAR", "TANGGUNG", "DADI", "WILED" }
-local GAM_SUB = 4        -- subdivisions (doubles-croches) par temps de balungan
+-- IRAMA : niveaux de densite, du plus depouille (meditatif) au plus foisonnant (orage).
+-- Chaque niveau = un preset d'ensemble : b=bonang, pk=peking, gd=gender (notes/temps : 0/2/4/8),
+-- su=suling (0/1), kf=remplissage kendang (0..3). Plus le niveau monte, plus l'ensemble s'ouvre.
+M.GAM_IRAMA_NAMES = { "LANCAR", "TANGGUNG", "DADI", "WILED", "WILED2", "RANGKEP", "RANGKEP2", "UDAN" }
+M.GAM_IRAMA = {
+  { b = 0, pk = 0, gd = 0, su = 0, kf = 0 },   -- LANCAR   : gong + saron, grand calme
+  { b = 2, pk = 0, gd = 2, su = 0, kf = 0 },   -- TANGGUNG : gender entre, bonang leger
+  { b = 2, pk = 2, gd = 2, su = 0, kf = 1 },   -- DADI     : peking double, kendang marque
+  { b = 4, pk = 2, gd = 2, su = 0, kf = 1 },   -- WILED    : bonang s'active
+  { b = 4, pk = 2, gd = 4, su = 1, kf = 2 },   -- WILED2   : gender dense, suling chante
+  { b = 8, pk = 4, gd = 4, su = 1, kf = 2 },   -- RANGKEP  : kotekan plein (scintillement continu)
+  { b = 8, pk = 4, gd = 4, su = 1, kf = 3 },   -- RANGKEP2 : kendang en roulement
+  { b = 8, pk = 4, gd = 4, su = 1, kf = 3 },   -- UDAN     : "pluie" - tout au maximum
+}
+local GAM_SUB = 8        -- subdivisions par temps de balungan (grille fine -> irama denses possibles)
 
 -- ce que NIAKABY ecoute (combinable) -> PARTAGE par toutes les couches
 M.src        = { input = true, metabo = false, comp = false, mgen = true, snot = false }
@@ -700,75 +713,82 @@ function M.gamelan_tick(vel, m)
     end
   end
   local ir = L.gam_irama_eff or L.gam_irama or 2
-  if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end
+  if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end          -- accelerando vers le gong
+  if var > 0 and math.random() < var * 0.15 then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end  -- rafale ponctuelle
+  local P = M.GAM_IRAMA[ir] or M.GAM_IRAMA[2]                -- preset d'ensemble pour cet irama
 
-  local a   = b[beat + 1]
-  local nb  = b[((beat + 1) % n) + 1]
-  local nsc = #(gam_scale_tbl(L))
-  local gs  = M.gam_sect                                     -- energie par section (sources CC/OSC)
+  local a    = b[beat + 1]
+  local nb   = b[((beat + 1) % n) + 1]
+  local nsc  = #(gam_scale_tbl(L))
+  local gs   = M.gam_sect                                    -- energie par section (sources CC/OSC)
+  local half = math.floor(GAM_SUB / 2)
+  -- un pas de densite D (notes/temps) tombe-t-il sur cette subdivision ? renvoie l'index k (0..D-1) ou nil
+  local function at(D)
+    if D <= 0 then return nil end
+    local step = math.max(1, math.floor(GAM_SUB / D))
+    if sub % step == 0 then return math.floor(sub / step) end
+    return nil
+  end
 
-  -- ================= KENDANG (tambour) : LE CHEF D'ORCHESTRE / metronome de l'ensemble =================
-  -- Notes de batterie FIXES (non accordees) : a router vers un synthe de percu via le sous-menu.
+  -- ================= KENDANG (tambour) : CHEF D'ORCHESTRE / metronome =================
   do
     local KD_DONG, KD_TAK, KD_TUK = 36, 40, 43
-    if p == 0 then gam_fire(KD_DONG, bv * 0.9, 0.2, "kendang") ; gs.kendang = 1           -- gros accent (dong) sur le gong
+    if p == 0 then gam_fire(KD_DONG, bv * 0.9, 0.2, "kendang") ; gs.kendang = 1
     elseif sub == 0 then
       local strong = (beat % nong == nong - 1) or (beat % nong == math.floor(nong / 2))
       gam_fire(strong and KD_DONG or KD_TAK, bv * (strong and 0.7 or 0.5), 0.15, "kendang")
       gs.kendang = math.max(gs.kendang, 0.6)
     end
-    if (ir >= 3 or (var > 0 and beat >= n - nong)) and (sub == 1 or sub == 3) then         -- remplissage (irama dense / accelerando)
-      gam_fire(KD_TUK, bv * 0.35, 0.1, "kendang")
-    end
+    local kf = P.kf or 0
+    if kf >= 1 and sub == half then gam_fire(KD_TAK, bv * 0.4, 0.1, "kendang") end                        -- contretemps
+    if kf >= 2 and (sub == math.floor(GAM_SUB/4) or sub == math.floor(3*GAM_SUB/4)) then gam_fire(KD_TUK, bv * 0.33, 0.08, "kendang") end
+    if kf >= 3 and (sub % 2 == 1) then gam_fire(KD_TUK, bv * 0.26, 0.06, "kendang") end                   -- roulement
   end
 
-  -- ================= STRUCTURE COLOTOMIQUE (ponctuation du cycle) =================
-  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2, "gong") ; gs.gong = 1 end       -- GONG AGENG (debut du gongan)
-  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6, "gong") ; gs.gong = math.max(gs.gong, 0.8) end -- GONG SUWUKAN (milieu)
-  if sub == 0 and (beat % nong == nong - 1) then                                          -- KENONG (fin de nongan, note-but)
+  -- ================= STRUCTURE COLOTOMIQUE =================
+  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2, "gong") ; gs.gong = 1 end
+  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6, "gong") ; gs.gong = math.max(gs.gong, 0.8) end
+  if sub == 0 and (beat % nong == nong - 1) then
     local gi = math.floor(beat / nong) + 1
     gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5, "colo") ; gs.colo = 1
   end
-  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then                 -- KEMPUL (entre les kenong)
+  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then
     gam_fire(gam_note(a, -1), bv * 0.58, 1.1, "colo") ; gs.colo = math.max(gs.colo, 0.7)
   end
-  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
+  if sub == half and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
 
-  -- ================= FAMILLE SARON (melodie-noyau sur 3 octaves) =================
+  -- ================= FAMILLE SARON =================
   if sub == 0 then
-    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45, "saron")                                   -- SARON BARUNG (noyau)
-    gam_fire(gam_note(a, -1), bv * 0.55, 0.7,  "saron")                                   -- DEMUNG (octave en dessous)
+    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45, "saron")                                   -- SARON BARUNG
+    gam_fire(gam_note(a, -1), bv * 0.55, 0.7,  "saron")                                   -- DEMUNG
     gs.saron = 1
   end
-  if ir >= 2 and (sub == 0 or sub == 2) then                                              -- PEKING (octave au-dessus, double)
-    gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.5, 0.2, "saron") ; gs.saron = math.max(gs.saron, 0.7)
-  end
+  do local k = at(P.pk or 0) ; if k then                                                  -- PEKING (octave au-dessus)
+    gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.5, 0.2, "saron") ; gs.saron = math.max(gs.saron, 0.7)
+  end end
 
-  -- ================= GENDER : coeur battant du balungan (metallophone sustain, 2 mains kempyung) =================
-  if ir >= 2 and (sub == 0 or sub == 2) then
-    local gn = (sub == 0) and a or nb
-    gam_fire(gam_note(gn, 0),     bv * 0.4,  0.55, "gender")                               -- main gauche (noyau)
-    gam_fire(gam_note(gn + 2, 1), bv * 0.32, 0.55, "gender")                               -- main droite : kempyung (2 degres au-dessus, tenu)
+  -- ================= GENDER : coeur du balungan (sustain, 2 mains kempyung) =================
+  do local k = at(P.gd or 0) ; if k then
+    local gn = (k % 2 == 0) and a or nb
+    gam_fire(gam_note(gn, 0),     bv * 0.4,  0.55, "gender")
+    gam_fire(gam_note(gn + 2, 1), bv * 0.32, 0.55, "gender")                              -- kempyung
     gs.gender = 1
-  end
+  end end
 
-  -- ================= ELABORATION (bonang) : simple -> KOTEKAN interlock 2 parties =================
-  local dens = ({ 0, 2, 4, 4 })[ir] or 2
-  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end                -- rafale
-  if dens == 2 then                                                                       -- MIPIL simple (bonang barung seul)
-    if sub % 2 == 0 then
-      local k = math.floor(sub / 2)
-      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18, "bonang") ; gs.bonang = 1
+  -- ================= ELABORATION bonang : mipil -> KOTEKAN interlock =================
+  do local k = at(P.b or 0) ; if k then
+    if (P.b or 0) >= 4 then                                                               -- KOTEKAN 2 parties (polos/sangsih)
+      if k % 2 == 0 then gam_fire(gam_note(a, 1),  bv * 0.42, 0.14, "bonang")             -- polos, octave +1
+      else               gam_fire(gam_note(nb, 2), bv * 0.36, 0.12, "bonang") end         -- sangsih, octave +2
+    else                                                                                  -- MIPIL simple
+      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18, "bonang")
     end
-  elseif dens >= 4 then                                                                   -- KOTEKAN : barung (polos) / panerus (sangsih)
-    if sub % 2 == 0 then gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.42, 0.15, "bonang")
-    else                 gam_fire(gam_note((sub == 1) and nb or a, 2), bv * 0.36, 0.13, "bonang") end
     gs.bonang = 1
-  end
+  end end
 
-  -- ================= VOIX CHANTANTE (suling) : flotte sur le haut, aux irama denses =================
-  if ir >= 3 and sub == 0 and (beat % 2 == 0) then
-    gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1                      -- note aigue tenue, "souffle"
+  -- ================= VOIX CHANTANTE suling =================
+  if (P.su or 0) > 0 and sub == 0 and (beat % 2 == 0) then
+    gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1
   end
 
   L.gpulse = (L.gpulse + 1) % total
