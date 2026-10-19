@@ -5375,8 +5375,11 @@ function key(n, z)
     else tb_k1_down = false ; if not tb_k1_moved and tb_nodes[tb_node_cur] then tb_fire(tb_nodes[tb_node_cur]) end end
     redraw() ; return
   end
-  if page == 22 and n == 2 then             -- NIAKABY : K2 tap = type d'accord ; maintenu + E3 = GATE/sustain
-    if z == 1 then niak_k2_down = true ; niak_k2_moved = false
+  if page == 22 and n == 2 then             -- NIAKABY : K2 tap = type d'accord ; maintenu + E3 = GATE ; K1 maintenu + K2 = unisson gamelan
+    if z == 1 then
+      if niak_k1_down and niakaby.mode == 6 and niakaby.gam_toggle_unison then   -- K1 tenu + K2 : bascule le passage UNISSON
+        niak_k1_moved = true ; niakaby.gam_toggle_unison()
+      else niak_k2_down = true ; niak_k2_moved = false end
     else niak_k2_down = false ; if not niak_k2_moved then niakaby.key(2) end end
     redraw() ; return
   end
