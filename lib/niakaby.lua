@@ -131,7 +131,8 @@ local function new_layer(m)
     arp_playing = nil, arp_block = nil, arp_ci = 0,
     harm_rate_idx = 2,
     gam_scale = 1, gam_irama = 2, gam_oct = 0, gam_cycle = 16,
-    gam_var = 0.3, gam_irama_eff = nil,       -- variation vivante (respiration d'irama) + densite effective courante
+    gam_var = 0.35, gam_irama_eff = nil,      -- VAR = quantite de "vie" (humanisation + arcs d'intensite)
+    gam_int = 0.5, gam_intv = 0,              -- intensite courante (0..1) + sa vitesse (marche aleatoire a inertie)
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
     seq_on = false, seq_len = 16, seq_pat = {}, seq_swing = 0.0,
@@ -646,17 +647,30 @@ local function gam_note(deg, r)
   return n
 end
 
+-- dynamique + micro-timing courants, poses par gamelan_tick a chaque pas (humanisation)
+local gam_dyn_cur = 1.0   -- swell global (0..~1.2)
+local gam_jit_cur = 0.004 -- micro-decalage temporel max (s)
 -- joue une frappe gamelan : note + extinction apres 'ring' s. section = cle de routing (canal propre).
--- Le PITCH par section (gam_xpose) decale la note en mode melo (si une note est imposee, elle prime cote main).
+-- HUMANISE : la velocite recoit le swell + une petite variation par frappe, et la note part avec un
+-- micro-decalage aleatoire (pas dead-on la grille) -> jeu plus organique. Une coroutine par frappe
+-- (jitter -> note_on -> ring -> note_off). Le PITCH par section decale en mode melo (note imposee prime cote main).
 local function gam_fire(note, vel, ring, section)
   if section and M.gam_xpose then
     local xp = M.gam_xpose[section] or 0
     if xp ~= 0 then note = math.max(0, math.min(127, note + xp)) end
   end
-  if M.note_on then M.note_on(note, math.max(1, math.min(127, math.floor(vel or 80))), section) end
-  if M.note_off and clock and clock.run then
-    local held = note ; local dur = ring or 0.3 ; local sec = section
-    clock.run(function() clock.sleep(dur) ; if M.note_off then M.note_off(held, sec) end end)
+  local v = (vel or 80) * (gam_dyn_cur or 1) * (0.92 + math.random() * 0.16)   -- swell + humanisation +-8%
+  v = math.max(1, math.min(127, math.floor(v + 0.5)))
+  local jit = (gam_jit_cur or 0) > 0 and (math.random() * gam_jit_cur) or 0
+  local held = note ; local dur = ring or 0.3 ; local sec = section
+  if clock and clock.run then
+    clock.run(function()
+      if jit > 0 then clock.sleep(jit) end
+      if M.note_on then M.note_on(held, v, sec) end
+      if M.note_off then clock.sleep(dur) ; M.note_off(held, sec) end
+    end)
+  elseif M.note_on then
+    M.note_on(held, v, sec)
   end
 end
 
@@ -702,20 +716,31 @@ function M.gamelan_tick(vel, m)
   local nong = math.max(1, math.floor(n / 4))
   local bv   = vel or 96
 
-  -- IRAMA VIVANT : densite d'elaboration qui "respire" d'un gongan a l'autre + accelerando
-  -- facon kendang vers le gong + rafales ponctuelles. Dose par gam_var (0 = fixe).
+  -- ===== JEU ORGANIQUE (dose par VAR = gam_var ; 0 = mecanique/fige) =====
+  -- INTENSITE : marche aleatoire a inertie, mise a jour a chaque gongan -> grands ARCS doux
+  -- (ca enfle, culmine, retombe) au lieu d'etre constant. Pilote la DENSITE (irama) ET la DYNAMIQUE.
   local var = L.gam_var or 0
   if sub == 0 and beat == 0 then
-    if var > 0 and math.random() < var * 0.6 then
-      L.gam_irama_eff = util.clamp((L.gam_irama or 2) + (math.random(3) - 2), 1, #M.GAM_IRAMA_NAMES)
-    else
-      L.gam_irama_eff = L.gam_irama
-    end
+    -- inertie + poussee aleatoire + leger rappel vers le centre (ebb & flow : ca redescend apres un pic)
+    L.gam_intv = (L.gam_intv or 0) * 0.72 + (math.random() - 0.5) * var * 0.5 + (0.5 - (L.gam_int or 0.5)) * 0.06
+    L.gam_int  = util.clamp((L.gam_int or 0.5) + (L.gam_intv or 0), 0.05, 1)
+    -- a VAR eleve, une nouvelle phrase (balungan) peut emerger sur le gong (evolution lente)
+    if var > 0.5 and math.random() < 0.08 then M.gamelan_regen() end
   end
-  local ir = L.gam_irama_eff or L.gam_irama or 2
+  local intens = L.gam_int or 0.5
+  -- irama effectif = niveau de base (E3) + balancement de l'intensite (amplitude = VAR)
+  local base = L.gam_irama or 2
+  local ir = util.clamp(math.floor(base + (intens - 0.5) * (var * 6) + 0.5), 1, #M.GAM_IRAMA_NAMES)
   if var > 0 and beat >= (n - nong) then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end          -- accelerando vers le gong
-  if var > 0 and math.random() < var * 0.15 then ir = util.clamp(ir + 1, 1, #M.GAM_IRAMA_NAMES) end  -- rafale ponctuelle
+  L.gam_irama_eff = ir
   local P = M.GAM_IRAMA[ir] or M.GAM_IRAMA[2]                -- preset d'ensemble pour cet irama
+  -- DYNAMIQUE (swell) + MICRO-TIMING : nuances douces<->fortes selon l'intensite, accent sur l'appui
+  -- de chaque sous-phrase et montee vers le gong ; micro-decalage humain croissant avec VAR.
+  local dyn = 0.62 + intens * 0.5
+  if beat >= (n - nong) then dyn = dyn + 0.1 end                          -- enfle vers le gong
+  if sub == 0 and (beat % nong == 0) then dyn = dyn + 0.08 end            -- accent sur l'appui
+  gam_dyn_cur = dyn
+  gam_jit_cur = 0.004 + var * 0.013                                       -- ~4ms (toujours) -> ~17ms (VAR max)
 
   local a    = b[beat + 1]
   local nb   = b[((beat + 1) % n) + 1]
