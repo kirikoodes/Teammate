@@ -136,6 +136,7 @@ local function new_layer(m)
     gam_uni = false,                          -- PASSAGE UNISSON MELODIQUE (kebyar) : intention (toggle)
     gam_uni_active = false,                   -- unisson REELLEMENT en train de sonner (apres quantisation)
     gam_uni_run = false,                      -- une coroutine player tourne deja
+    gam_burst = false, gam_burst_active = false, gam_burst_run = false,  -- MODE BURSTS (intro : attaques + silences)
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
     seq_on = false, seq_len = 16, seq_pat = {}, seq_swing = 0.0,
@@ -768,7 +769,7 @@ function M.gamelan_tick(vel, m)
       gs.kendang = math.max(gs.kendang, 0.6)
     end
     local kf = P.kf or 0
-    if not L.gam_uni_active then                                                                          -- (pendant l'unisson melodique, le kendang se tait : la coroutine mene)
+    if not (L.gam_uni_active or L.gam_burst_active) then                                                  -- (pendant unisson/bursts, le kendang se tait : la coroutine mene)
       if kf >= 1 and sub == half then gam_fire(KD_TAK, bv * 0.4, 0.1, "kendang") end                      -- contretemps
       if kf >= 2 and (sub == math.floor(GAM_SUB/4) or sub == math.floor(3*GAM_SUB/4)) then gam_fire(KD_TUK, bv * 0.33, 0.08, "kendang") end
       if kf >= 3 and (sub % 2 == 1) then gam_fire(KD_TUK, bv * 0.26, 0.06, "kendang") end                 -- roulement
@@ -787,10 +788,10 @@ function M.gamelan_tick(vel, m)
   end
   if sub == half and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
 
-  if L.gam_uni_active then
-    -- PASSAGE UNISSON MELODIQUE actif : joue par sa coroutine (gam_unison_player), rien ici.
-    -- (le flot interlocking est suspendu ; le colotomique continue de poser l'appui ; pendant la
-    --  quantisation d'entree gam_uni_active est encore faux -> le flot continue normalement)
+  if L.gam_uni_active or L.gam_burst_active then
+    -- UNISSON ou BURSTS actifs : joues par leur coroutine. Le flot interlocking est suspendu
+    -- (le colotomique continue de poser l'appui). Pendant la quantisation d'entree les flags
+    -- *_active sont encore faux -> le flot continue normalement jusqu'au basculement.
   else
     -- ================= FAMILLE SARON =================
     if sub == 0 then
@@ -842,55 +843,107 @@ local GAM_UNI_CELLS = {
   { 0.25, 0.25, 1/6, 1/6, 1/6 },                       -- mix droit + triolet
   { 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125 },  -- trait de triples-croches
 }
+-- borne un degre dans ~2 octaves en le "repliant" (contour qui rebondit aux extremes)
+local function gam_reflect(deg, nsc)
+  if deg < 1 then deg = 2 - deg end
+  if deg > 2 * nsc then deg = 4 * nsc - deg end
+  return math.max(1, math.min(2 * nsc, deg))
+end
+-- UNE frappe a l'unisson : toutes les sections sur le meme degre, etale en octaves (M.cur = L requis)
+local function gam_uni_strike(deg, v, ring)
+  gam_fire(gam_note(deg, 0),  v * 0.9,  ring,        "saron")
+  gam_fire(gam_note(deg, -1), v * 0.7,  ring,        "saron")
+  gam_fire(gam_note(deg, 1),  v * 0.72, ring * 0.8,  "bonang")
+  gam_fire(gam_note(deg, 0),  v * 0.55, ring * 1.1,  "gender")
+  gam_fire(gam_note(deg, 2),  v * 0.5,  ring * 0.8,  "suling")
+  if M.gam_sect then local g = M.gam_sect ; g.saron=1 ; g.bonang=1 ; g.gender=1 ; g.suling=1 end
+end
+
 local function gam_unison_player(L)
   L.gam_uni_run = true
-  -- QUANTISATION D'ENTREE : on attend le prochain debut de mesure avant de basculer en unisson.
-  -- Pendant cette attente le flot normal continue (gam_uni_active encore faux) -> pas de trou, et
-  -- l'unisson entre "dans les temps". (toujours cale ensuite via clock.sync a chaque note.)
-  if clock and clock.sync then clock.sync(4) end
-  if L.gam_uni and M.on and L.mode == 6 then
-    L.gam_uni_active = true
-  else
-    L.gam_uni_run = false ; return                        -- retoggle off pendant l'attente -> on annule
-  end
+  if clock and clock.sync then clock.sync(4) end            -- QUANTISATION D'ENTREE : au prochain debut de mesure
+  if not (L.gam_uni and M.on and L.mode == 6) then L.gam_uni_run = false ; return end
+  L.gam_uni_active = true
   local deg = (L.gam_seleh and L.gam_seleh[1]) or 1
-  while L.gam_uni and M.on and L.mode == 6 do
-    local cell = GAM_UNI_CELLS[math.random(#GAM_UNI_CELLS)]
+  local cells = 0
+  while M.on and L.mode == 6 do
+    local cell = GAM_UNI_CELLS[math.random(#GAM_UNI_CELLS)]   -- chaque cellule = 1 temps pile
     for ci, dur in ipairs(cell) do
-      if not (L.gam_uni and M.on and L.mode == 6) then break end
+      if not (M.on and L.mode == 6) then L.gam_uni_active=false ; L.gam_uni_run=false ; return end
       local nsc = #gam_scale_tbl(L)
-      -- ligne florissante : mouvement surtout conjoint + saut occasionnel, borne sur ~2 octaves
       local r = math.random()
       local step = (r < 0.7) and (math.random(2) == 1 and 1 or -1)
                  or (r < 0.9) and (math.random(2) == 1 and 2 or -2)
                  or (math.random(2) == 1 and 3 or -3)
-      deg = deg + step
-      if deg < 1 then deg = 1 + (1 - deg) end
-      if deg > 2 * nsc then deg = 2 * nsc - (deg - 2 * nsc) end
-      deg = math.max(1, math.min(2 * nsc, deg))
-      M.cur = L                                        -- gam_note/gam_fire lisent M.cur
-      local v = 98
-      gam_fire(gam_note(deg, 0),  v * 0.9,  dur * 0.7, "saron")
-      gam_fire(gam_note(deg, -1), v * 0.7,  dur * 0.7, "saron")
-      gam_fire(gam_note(deg, 1),  v * 0.72, dur * 0.55, "bonang")
-      gam_fire(gam_note(deg, 0),  v * 0.55, dur * 0.8, "gender")
-      gam_fire(gam_note(deg, 2),  v * 0.5,  dur * 0.55, "suling")
-      if ci == 1 then gam_fire(36, v * 0.8, 0.1, "kendang") end   -- appui de tambour au debut de cellule
-      if M.gam_sect then local gsU = M.gam_sect ; gsU.saron=1 ; gsU.bonang=1 ; gsU.gender=1 end
+      deg = gam_reflect(deg + step, nsc)
+      M.cur = L
+      gam_uni_strike(deg, 98, dur * 0.7)
+      if ci == 1 then gam_fire(36, 98 * 0.8, 0.1, "kendang") end
       if clock and clock.sync then clock.sync(dur) else break end
     end
+    cells = cells + 1
+    if cells % 4 == 0 and not L.gam_uni then break end       -- QUANTISATION DE SORTIE : a la mesure
   end
-  L.gam_uni_active = false
-  L.gam_uni_run = false
+  L.gam_uni_active = false ; L.gam_uni_run = false
 end
 
--- bascule le passage unisson (toggle live). ON : entre au prochain debut de mesure (quantise).
--- OFF : la coroutine sort a la note suivante -> le flot reprend, cale sur la grille.
+-- MODE BURSTS (intro de gamelan) : attaques breves/rapides (stabs harmoniques ou traits) separees
+-- par de GRANDS SILENCES. Entree quantisee (debut de mesure) ; sortie a la fin d'un cycle burst+silence.
+local function gam_burst_player(L)
+  L.gam_burst_run = true
+  if clock and clock.sync then clock.sync(4) end
+  if not (L.gam_burst and M.on and L.mode == 6) then L.gam_burst_run = false ; return end
+  L.gam_burst_active = true
+  local deg = (L.gam_seleh and L.gam_seleh[1]) or 1
+  while L.gam_burst and M.on and L.mode == 6 do
+    local nsc = #gam_scale_tbl(L) ; M.cur = L
+    if math.random(3) == 1 then
+      -- STAB HARMONIQUE : degre + kempyung + octave frappes ensemble, court et fort
+      gam_fire(36, 108 * 0.85, 0.1, "kendang")
+      gam_fire(gam_note(deg, 0),     104 * 0.9,  0.2,  "saron")
+      gam_fire(gam_note(deg, -1),    104 * 0.72, 0.26, "saron")
+      gam_fire(gam_note(deg + 2, 1), 104 * 0.7,  0.18, "bonang")   -- kempyung
+      gam_fire(gam_note(deg + 4, 2), 104 * 0.6,  0.18, "suling")
+      gam_fire(gam_note(deg, 0),     104 * 0.5,  0.3,  "gender")
+      if M.gam_sect then local g=M.gam_sect ; g.saron=1 ; g.bonang=1 ; g.gender=1 ; g.suling=1 ; g.kendang=1 end
+      if clock and clock.sync then clock.sync(0.25) end
+    else
+      -- TRAIT RAPIDE : petit run serre a l'unisson
+      local len = math.random(3, 6)
+      local dir = (math.random(2) == 1) and 1 or -1
+      local sp  = (math.random(2) == 1) and (1/6) or 0.125
+      gam_fire(36, 108 * 0.8, 0.1, "kendang")
+      for i = 1, len do
+        if not (L.gam_burst and M.on and L.mode == 6) then break end
+        deg = gam_reflect(deg + dir, nsc) ; M.cur = L
+        gam_uni_strike(deg, 102, sp * 0.7)
+        if clock and clock.sync then clock.sync(sp) else break end
+      end
+    end
+    -- GRAND SILENCE (1 a 4 temps)
+    local restb = ({ 1, 2, 2, 3, 3, 4 })[math.random(6)]
+    if clock and clock.sync then clock.sync(restb) end
+    deg = gam_reflect(deg + (math.random(5) - 3), #gam_scale_tbl(L))   -- deplace le depart du prochain burst
+  end
+  L.gam_burst_active = false ; L.gam_burst_run = false
+end
+
+-- bascules live (exclusives). ON : entre au prochain debut de mesure. OFF : l'utilisateur coupe,
+-- la coroutine sort proprement (unisson = a la mesure ; bursts = apres le silence courant).
 function M.gam_toggle_unison()
   local L = M.L[6]
   L.gam_uni = not L.gam_uni
+  if L.gam_uni then L.gam_burst = false end                 -- exclusif avec les bursts
   if L.gam_uni and not L.gam_uni_run and clock and clock.run then
     clock.run(function() gam_unison_player(L) end)
+  end
+end
+function M.gam_toggle_burst()
+  local L = M.L[6]
+  L.gam_burst = not L.gam_burst
+  if L.gam_burst then L.gam_uni = false end                 -- exclusif avec l'unisson
+  if L.gam_burst and not L.gam_burst_run and clock and clock.run then
+    clock.run(function() gam_burst_player(L) end)
   end
 end
 
@@ -988,9 +1041,11 @@ function M.redraw_gamelan()
       screen.rect(x, 56 - h, math.max(2, cw - 1), h) ; screen.fill()
     end
   end
-  if L.gam_uni_active then screen.level(15) ; screen.move(2, 50) ; screen.text(">>> UNISSON <<<")       -- unisson en cours
-  elseif L.gam_uni then screen.level(8) ; screen.move(2, 50) ; screen.text("unisson... (se cale)") end  -- en attente du temps fort
-  screen.level(4) ; screen.move(2, 63) ; screen.text("K2 regen  K1+K2 unisson  K2+E3 var")
+  if     L.gam_uni_active   then screen.level(15) ; screen.move(2, 50) ; screen.text(">>> UNISSON <<<")
+  elseif L.gam_uni          then screen.level(8)  ; screen.move(2, 50) ; screen.text("unisson... (se cale)")
+  elseif L.gam_burst_active then screen.level(15) ; screen.move(2, 50) ; screen.text(">>> BURSTS <<<")
+  elseif L.gam_burst        then screen.level(8)  ; screen.move(2, 50) ; screen.text("bursts... (se cale)") end
+  screen.level(4) ; screen.move(2, 63) ; screen.text("K1+K2 unisson  K1+K3 bursts")
   screen.update()
 end
 

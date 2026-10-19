@@ -5383,6 +5383,14 @@ function key(n, z)
     else niak_k2_down = false ; if not niak_k2_moved then niakaby.key(2) end end
     redraw() ; return
   end
+  if page == 22 and n == 3 then             -- NIAKABY : K3 = on/off ; K1 maintenu + K3 = mode BURSTS (gamelan)
+    if z == 1 then
+      if niak_k1_down and niakaby.mode == 6 and niakaby.gam_toggle_burst then    -- K1 tenu + K3 : bascule les BURSTS
+        niak_k1_moved = true ; niakaby.gam_toggle_burst()
+      else niakaby.key(3) end
+    end
+    redraw() ; return
+  end
   if page == 22 and n == 1 then             -- NIAKABY : K1 tap = cycle mode ; maintenu + E3/E2 = REGISTRE de la couche
     if z == 1 then niak_k1_down = true ; niak_k1_moved = false
     else niak_k1_down = false ; if not niak_k1_moved then niakaby.key(1) end end
