@@ -133,6 +133,7 @@ local function new_layer(m)
     gam_scale = 1, gam_irama = 2, gam_oct = 0, gam_cycle = 16,
     gam_var = 0.35, gam_irama_eff = nil,      -- VAR = quantite de "vie" (humanisation + arcs d'intensite)
     gam_int = 0.5, gam_intv = 0,              -- intensite courante (0..1) + sa vitesse (marche aleatoire a inertie)
+    gam_acc = 0,                              -- ANGSEL/KEBYAR : subdivisions restantes d'attaque d'ensemble a l'unisson
     gam_balung = nil, gam_seleh = nil, gpulse = 0,
     arp_gate = 0.8, key_from = 1,
     seq_on = false, seq_len = 16, seq_pat = {}, seq_swing = 0.0,
@@ -755,6 +756,15 @@ function M.gamelan_tick(vel, m)
     return nil
   end
 
+  -- ===== ANGSEL / KEBYAR : attaque d'ensemble a l'unisson (menee par le kendang), puis retour au flot =====
+  -- Surgit de temps en temps (dose par VAR) sur l'avant-derniere pulsation d'une sous-phrase -> mene
+  -- vers l'appui (kenong/gong). Pendant l'unisson, tout l'ensemble frappe LA MEME note, fort et serre.
+  if sub == 0 and var > 0 and (L.gam_acc or 0) <= 0 and nong >= 2 then
+    if (beat % nong == nong - 2) and math.random() < 0.12 + var * 0.3 then L.gam_acc = GAM_SUB end
+  end
+  local acc_on = (L.gam_acc or 0) > 0
+  if acc_on then gam_dyn_cur = dyn + 0.28 end                 -- l'unisson frappe plus fort
+
   -- ================= KENDANG (tambour) : CHEF D'ORCHESTRE / metronome =================
   do
     local KD_DONG, KD_TAK, KD_TUK = 36, 40, 43
@@ -782,39 +792,53 @@ function M.gamelan_tick(vel, m)
   end
   if sub == half and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
 
-  -- ================= FAMILLE SARON =================
-  if sub == 0 then
-    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45, "saron")                                   -- SARON BARUNG
-    gam_fire(gam_note(a, -1), bv * 0.55, 0.7,  "saron")                                   -- DEMUNG
-    gs.saron = 1
-  end
-  do local k = at(P.pk or 0) ; if k then                                                  -- PEKING (octave au-dessus)
-    gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.5, 0.2, "saron") ; gs.saron = math.max(gs.saron, 0.7)
-  end end
-
-  -- ================= GENDER : coeur du balungan (sustain, 2 mains kempyung) =================
-  do local k = at(P.gd or 0) ; if k then
-    local gn = (k % 2 == 0) and a or nb
-    gam_fire(gam_note(gn, 0),     bv * 0.4,  0.55, "gender")
-    gam_fire(gam_note(gn + 2, 1), bv * 0.32, 0.55, "gender")                              -- kempyung
-    gs.gender = 1
-  end end
-
-  -- ================= ELABORATION bonang : mipil -> KOTEKAN interlock =================
-  do local k = at(P.b or 0) ; if k then
-    if (P.b or 0) >= 4 then                                                               -- KOTEKAN 2 parties (polos/sangsih)
-      if k % 2 == 0 then gam_fire(gam_note(a, 1),  bv * 0.42, 0.14, "bonang")             -- polos, octave +1
-      else               gam_fire(gam_note(nb, 2), bv * 0.36, 0.12, "bonang") end         -- sangsih, octave +2
-    else                                                                                  -- MIPIL simple
-      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18, "bonang")
+  if acc_on then
+    -- ================= UNISSON (angsel/kebyar) : tout l'ensemble sur la MEME note, figure serree =================
+    if sub % 2 == 0 then
+      local un = a                                                                        -- note commune = balungan courant
+      gam_fire(gam_note(un, -1), bv * 0.85, 0.12, "saron")
+      gam_fire(gam_note(un, 0),  bv * 0.90, 0.12, "saron")
+      gam_fire(gam_note(un, 1),  bv * 0.70, 0.10, "bonang")
+      gam_fire(gam_note(un, 0),  bv * 0.60, 0.14, "gender")
+      gam_fire(40,               bv * 0.90, 0.10, "kendang")                              -- frappe de tambour a l'unisson
+      gs.saron = 1 ; gs.bonang = 1 ; gs.gender = 1 ; gs.kendang = 1
     end
-    gs.bonang = 1
-  end end
+  else
+    -- ================= FAMILLE SARON =================
+    if sub == 0 then
+      gam_fire(gam_note(a, 0),  bv * 0.72, 0.45, "saron")                                 -- SARON BARUNG
+      gam_fire(gam_note(a, -1), bv * 0.55, 0.7,  "saron")                                 -- DEMUNG
+      gs.saron = 1
+    end
+    do local k = at(P.pk or 0) ; if k then                                                -- PEKING (octave au-dessus)
+      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.5, 0.2, "saron") ; gs.saron = math.max(gs.saron, 0.7)
+    end end
 
-  -- ================= VOIX CHANTANTE suling =================
-  if (P.su or 0) > 0 and sub == 0 and (beat % 2 == 0) then
-    gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1
+    -- ================= GENDER : coeur du balungan (sustain, 2 mains kempyung) =================
+    do local k = at(P.gd or 0) ; if k then
+      local gn = (k % 2 == 0) and a or nb
+      gam_fire(gam_note(gn, 0),     bv * 0.4,  0.55, "gender")
+      gam_fire(gam_note(gn + 2, 1), bv * 0.32, 0.55, "gender")                            -- kempyung
+      gs.gender = 1
+    end end
+
+    -- ================= ELABORATION bonang : mipil -> KOTEKAN interlock =================
+    do local k = at(P.b or 0) ; if k then
+      if (P.b or 0) >= 4 then                                                             -- KOTEKAN 2 parties (polos/sangsih)
+        if k % 2 == 0 then gam_fire(gam_note(a, 1),  bv * 0.42, 0.14, "bonang")           -- polos, octave +1
+        else               gam_fire(gam_note(nb, 2), bv * 0.36, 0.12, "bonang") end       -- sangsih, octave +2
+      else                                                                                -- MIPIL simple
+        gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18, "bonang")
+      end
+      gs.bonang = 1
+    end end
+
+    -- ================= VOIX CHANTANTE suling =================
+    if (P.su or 0) > 0 and sub == 0 and (beat % 2 == 0) then
+      gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1
+    end
   end
+  if (L.gam_acc or 0) > 0 then L.gam_acc = L.gam_acc - 1 end   -- decompte de l'unisson
 
   L.gpulse = (L.gpulse + 1) % total
 end
