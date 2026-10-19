@@ -94,8 +94,9 @@ M.GAM_SECT_NAMES = { "GONG", "COLOTOM", "SARON", "BONANG", "GENDER", "SULING", "
 M.gam_ch      = { gong = 0, colo = 0, saron = 0, bonang = 0, gender = 0, suling = 0, kendang = 0 }  -- canal (0 = defaut couche)
 M.gam_dev     = { gong = 0, colo = 0, saron = 0, bonang = 0, gender = 0, suling = 0, kendang = 0 }  -- device 1-4 (0 = defaut couche = tous les devices coches)
 M.gam_note_ov = { gong = -1, colo = -1, saron = -1, bonang = -1, gender = -1, suling = -1, kendang = -1 }  -- note imposee (-1 = melodique naturel)
+M.gam_xpose   = { gong = 0, colo = 0, saron = 0, bonang = 0, gender = 0, suling = 0, kendang = 0 }  -- PITCH par section (demi-tons) : monte/descend le registre en mode melo
 M.gam_ch_cur  = 1     -- curseur section (sous-menu routing)
-M.gam_fld     = 1     -- champ edite : 1=DEVICE, 2=CANAL, 3=NOTE
+M.gam_fld     = 1     -- champ edite : 1=DEVICE, 2=CANAL, 3=NOTE, 4=PITCH
 
 -- callbacks fournis par le script principal
 M.note_on  = nil    -- function(note, vel) : route via M.active_route (couche courante)
@@ -633,7 +634,12 @@ local function gam_note(deg, r)
 end
 
 -- joue une frappe gamelan : note + extinction apres 'ring' s. section = cle de routing (canal propre).
+-- Le PITCH par section (gam_xpose) decale la note en mode melo (si une note est imposee, elle prime cote main).
 local function gam_fire(note, vel, ring, section)
+  if section and M.gam_xpose then
+    local xp = M.gam_xpose[section] or 0
+    if xp ~= 0 then note = math.max(0, math.min(127, note + xp)) end
+  end
   if M.note_on then M.note_on(note, math.max(1, math.min(127, math.floor(vel or 80))), section) end
   if M.note_off and clock and clock.run then
     local held = note ; local dur = ring or 0.3 ; local sec = section
@@ -1036,22 +1042,24 @@ function M.gam_route_enc(n, d)
     M.gam_ch_cur = ((M.gam_ch_cur - 1 + d) % #M.GAM_SECTIONS) + 1
   elseif n == 3 then
     local k = M.GAM_SECTIONS[M.gam_ch_cur]
-    if     M.gam_fld == 1 then M.gam_dev[k]     = util.clamp((M.gam_dev[k] or 0) + d, 0, 4)        -- 0 = tous les devices de la couche
-    elseif M.gam_fld == 2 then M.gam_ch[k]      = util.clamp((M.gam_ch[k] or 0) + d, 0, 16)        -- 0 = canal par defaut
-    else                       M.gam_note_ov[k] = util.clamp((M.gam_note_ov[k] or -1) + d, -1, 127) -- -1 = melodique naturel
+    if     M.gam_fld == 1 then M.gam_dev[k]     = util.clamp((M.gam_dev[k] or 0) + d, 0, 4)         -- 0 = tous les devices de la couche
+    elseif M.gam_fld == 2 then M.gam_ch[k]      = util.clamp((M.gam_ch[k] or 0) + d, 0, 16)         -- 0 = canal par defaut
+    elseif M.gam_fld == 3 then M.gam_note_ov[k] = util.clamp((M.gam_note_ov[k] or -1) + d, -1, 127) -- -1 = melodique naturel
+    else                       M.gam_xpose[k]   = util.clamp((M.gam_xpose[k] or 0) + d, -36, 36)    -- PITCH (demi-tons) en mode melo
     end
     if M.gam_flush then M.gam_flush() end                     -- coupe ce qui sonnait sur l'ancien routing (anti-note bloquee)
   end
 end
 
 function M.gam_route_key(n)
-  if n == 3 then                                              -- K3 : champ edite (DEVICE -> CANAL -> NOTE)
-    M.gam_fld = (M.gam_fld % 3) + 1
+  if n == 3 then                                              -- K3 : champ edite (DEVICE -> CANAL -> NOTE -> PITCH)
+    M.gam_fld = (M.gam_fld % 4) + 1
   elseif n == 2 then                                          -- K2 : remet le champ courant au defaut
     local k = M.GAM_SECTIONS[M.gam_ch_cur]
     if     M.gam_fld == 1 then M.gam_dev[k] = 0
     elseif M.gam_fld == 2 then M.gam_ch[k] = 0
-    else                       M.gam_note_ov[k] = -1 end
+    elseif M.gam_fld == 3 then M.gam_note_ov[k] = -1
+    else                       M.gam_xpose[k] = 0 end
     if M.gam_flush then M.gam_flush() end                     -- remise a zero : coupe tout ce qui sonnait
   end
 end
@@ -1059,25 +1067,29 @@ end
 function M.redraw_gam_route()
   screen.clear() ; screen.font_size(8)
   screen.level(15) ; screen.move(2, 8) ; screen.text("GAMELAN ROUTE")
-  local FN = { "DEVICE", "CANAL", "NOTE" }
+  local FN  = { "DEVICE", "CANAL", "NOTE", "PITCH" }
+  local SHORT = { "GONG", "COLO", "SARON", "BONG", "GEND", "SUL", "KEND" }
   screen.level(10) ; screen.move(126, 8) ; screen.text_right("E3=" .. FN[M.gam_fld])
   screen.level(3)  ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
   local ys = { 19, 25, 31, 37, 43, 49, 55 }
   for i = 1, #M.GAM_SECTIONS do
     local k   = M.GAM_SECTIONS[i]
     local sel = (i == M.gam_ch_cur)
-    local dv  = M.gam_dev[k] or 0 ; local ch = M.gam_ch[k] or 0 ; local nt = M.gam_note_ov[k] or -1
+    local dv  = M.gam_dev[k] or 0 ; local ch = M.gam_ch[k] or 0
+    local nt  = M.gam_note_ov[k] or -1 ; local xp = M.gam_xpose[k] or 0
     screen.level(sel and 15 or 4) ; screen.move(0, ys[i])
-    screen.text((sel and ">" or " ") .. (M.GAM_SECT_NAMES[i] or k))
-    -- 3 colonnes : device / canal / note (la colonne editee est en surbrillance sur la ligne selectionnee)
-    screen.level((sel and M.gam_fld == 1) and 15 or (dv > 0 and 9 or 3)) ; screen.move(60, ys[i])
+    screen.text((sel and ">" or " ") .. (SHORT[i] or k))
+    -- 4 colonnes : device / canal / note / pitch (colonne editee en surbrillance sur la ligne selectionnee)
+    screen.level((sel and M.gam_fld == 1) and 15 or (dv > 0 and 9 or 3)) ; screen.move(38, ys[i])
     screen.text(dv > 0 and ("d" .. dv) or "d-")
-    screen.level((sel and M.gam_fld == 2) and 15 or (ch > 0 and 9 or 3)) ; screen.move(80, ys[i])
+    screen.level((sel and M.gam_fld == 2) and 15 or (ch > 0 and 9 or 3)) ; screen.move(56, ys[i])
     screen.text(ch > 0 and ("c" .. ch) or "c-")
-    screen.level((sel and M.gam_fld == 3) and 15 or (nt >= 0 and 9 or 3)) ; screen.move(104, ys[i])
-    screen.text(nt >= 0 and tostring(nt) or "melo")
+    screen.level((sel and M.gam_fld == 3) and 15 or (nt >= 0 and 9 or 3)) ; screen.move(78, ys[i])
+    screen.text(nt >= 0 and ("n" .. nt) or "melo")
+    screen.level((sel and M.gam_fld == 4) and 15 or (xp ~= 0 and 9 or 3)) ; screen.move(104, ys[i])
+    screen.text(string.format("%+d", xp))
   end
-  screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2 sel E3 val K3 champ K2 def")
+  screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2sel E3val K3champ K2def")
   screen.update()
 end
 

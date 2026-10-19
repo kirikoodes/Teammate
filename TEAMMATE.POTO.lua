@@ -4165,7 +4165,7 @@ function state_save()
       m_pers=metabolik.persona_idx, m_follow=metabolik.follow_amt, m_feed=metabolik.feed_idx,
       m_react=metabolik.react, m_infl=metabolik.influence_idx,
       n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all,
-      n_gamch=niakaby.gam_ch, n_gamdev=niakaby.gam_dev, n_gamnote=niakaby.gam_note_ov,
+      n_gamch=niakaby.gam_ch, n_gamdev=niakaby.gam_dev, n_gamnote=niakaby.gam_note_ov, n_gamxp=niakaby.gam_xpose,
       n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
       n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
     }
@@ -4320,6 +4320,7 @@ function state_load()
     if type(st.n_gamch)=="table"   and niakaby.gam_ch      then for k,v in pairs(st.n_gamch)   do niakaby.gam_ch[k]=v end end
     if type(st.n_gamdev)=="table"  and niakaby.gam_dev     then for k,v in pairs(st.n_gamdev)  do niakaby.gam_dev[k]=v end end
     if type(st.n_gamnote)=="table" and niakaby.gam_note_ov then for k,v in pairs(st.n_gamnote) do niakaby.gam_note_ov[k]=v end end
+    if type(st.n_gamxp)=="table"   and niakaby.gam_xpose   then for k,v in pairs(st.n_gamxp)   do niakaby.gam_xpose[k]=v end end
     if type(st.n_src)=="table" and niakaby.src then for k,v in pairs(st.n_src) do niakaby.src[k]=v end end
   end)
 end
