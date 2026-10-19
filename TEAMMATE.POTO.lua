@@ -3135,7 +3135,7 @@ CC_SRC    = { "OFF", "ENRG", "TENS", "ARC", "DENS", "STRS", "WIFI", "STYL", "LFO
               "IMPR", "POTO", "8OS", "MGEN", "AUD", "PERU", "NIAK", "MOVE",   -- tous les modes comme sources
               "MG1", "MG2", "MG3", "MG4", "MG5", "MG6", "MG7", "MG8",         -- pistes MGEN individuelles
               "TIMB", "PTCH", "AGT",                                          -- AUDIO -> CV : timbre, hauteur 1V/oct, gate
-              "GGONG", "GCOLO", "GSARO", "GBONG", "GSULI" }                   -- sections du GAMELAN : gong, colotomique, saron, bonang, suling
+              "GGONG", "GCOLO", "GSARO", "GBONG", "GSULI", "GGEND", "GKEND" } -- sections du GAMELAN : gong, colotomique, saron, bonang, suling, gender, kendang
 cc_lanes  = {}         -- rempli dans init : { src, on, val, phase, walk } par CC
 
 -- ===== OSC OUT (page 45) : pilote un module externe en OSC (ex. HAT CV/Gate sur un Pi separe) =====
@@ -3291,6 +3291,8 @@ function cc_target(lane, i)
   elseif s == 36 then v = (niakaby.gam_sect and niakaby.gam_sect.saron)  or 0   -- GSARO : saron/demung/peking
   elseif s == 37 then v = (niakaby.gam_sect and niakaby.gam_sect.bonang) or 0   -- GBONG : bonang (elaboration)
   elseif s == 38 then v = (niakaby.gam_sect and niakaby.gam_sect.suling) or 0   -- GSULI : voix chantante
+  elseif s == 39 then v = (niakaby.gam_sect and niakaby.gam_sect.gender) or 0   -- GGEND : gender (coeur du balungan)
+  elseif s == 40 then v = (niakaby.gam_sect and niakaby.gam_sect.kendang) or 0  -- GKEND : kendang (tambour chef)
   end
   return math.max(0, math.min(1, v))
 end
@@ -3949,7 +3951,7 @@ NAV_CATS = {
   { n = "AUDIO",  pg = {16},             arm = 7  },
   { n = "SPAT",   pg = {17},             arm = 4  },
   { n = "METABO", pg = {18,19,20,21,63}, arm = 5  },   -- 63 = META>NIAKA (organisme harmonique)
-  { n = "NIAKA",  pg = {22,23,24,58,62}, arm = 6  },   -- 58 = GATE/sustain ; 62 = SEQ groove
+  { n = "NIAKA",  pg = {22,23,24,58,62,65}, arm = 6  },   -- 58 = GATE/sustain ; 62 = SEQ groove ; 65 = GAMELAN ROUTE (canal/section)
   { n = "PERU",   pg = {39,40,47,60},    arm = 11 },   -- 60 = PERU ROUTE
   { n = "WIFI",   pg = {36,35},          arm = 9  },
   { n = "CC",     pg = {37,45},          arm = 10 },
@@ -4162,7 +4164,7 @@ function state_save()
       m_scale=metabolik.scale_idx, m_oct=metabolik.octave, m_dens=metabolik.density_idx,
       m_pers=metabolik.persona_idx, m_follow=metabolik.follow_amt, m_feed=metabolik.feed_idx,
       m_react=metabolik.react, m_infl=metabolik.influence_idx,
-      n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all,
+      n_mode=niakaby.mode, n_src=niakaby.src, n_gamtune=niakaby.gam_tune_all, n_gamch=niakaby.gam_ch,
       n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
       n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
     }
@@ -4314,6 +4316,7 @@ function state_load()
     end
     if niakaby.use then niakaby.use(niakaby.mode) end
     if st.n_gamtune~=nil then niakaby.gam_tune_all=st.n_gamtune end
+    if type(st.n_gamch)=="table" and niakaby.gam_ch then for k,v in pairs(st.n_gamch) do niakaby.gam_ch[k]=v end end
     if type(st.n_src)=="table" and niakaby.src then for k,v in pairs(st.n_src) do niakaby.src[k]=v end end
   end)
 end
@@ -4734,8 +4737,25 @@ function init()
   clock.run(metabolik.player)
 
   -- NIAKABY (harmoniseur) : accords routes par la MATRICE (stream 7) + lien METABO
-  niakaby.note_on  = function(note, vel) midi_note_on(7, note, vel) end
-  niakaby.note_off = function(note)      midi_note_off(7, note) end
+  -- note_on/off NIAKABY. 'section' (optionnel, gamelan) -> canal propre de la section si defini (>0),
+  -- sinon routing normal de la couche. Permet d'envoyer chaque instrument gamelan sur un canal MIDI distinct.
+  niakaby.note_on  = function(note, vel, section)
+    local ch = section and niakaby.gam_ch and niakaby.gam_ch[section]
+    if ch and ch > 0 then
+      local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
+      for d = 1, 4 do if midi_outs[d] and niaka_on[6] and niaka_on[6][d] then midi_outs[d]:note_on(note, v, ch) end end
+      return
+    end
+    midi_note_on(7, note, vel)
+  end
+  niakaby.note_off = function(note, section)
+    local ch = section and niakaby.gam_ch and niakaby.gam_ch[section]
+    if ch and ch > 0 then
+      for d = 1, 4 do if midi_outs[d] and niaka_on[6] and niaka_on[6][d] then midi_outs[d]:note_off(note, 0, ch) end end
+      return
+    end
+    midi_note_off(7, note)
+  end
   niakaby.metabo   = metabolik           -- lecture stress/croissance pour colorer les accords
   niakaby.mgen_key = function() return mgen_root, MGEN_SCALES[MGEN_SCALE_NAMES[mgen_scale_idx]] end  -- FOLLOW/AUTO/BLEND cales sur gamme+tonique MGEN
   -- NIAKABY COUCHES PARALLELES : chaque mode est une couche independante (M.L[1..6]) avec ses
@@ -4837,7 +4857,8 @@ function init()
       meta_energy  = meta_energy  * 0.90   -- decay de l'energie METABO (suit ses silences)
       mgen_nenergy = mgen_nenergy * 0.88   -- decay de l'energie MGEN
       if niakaby.gam_sect then local gs=niakaby.gam_sect   -- decay des sections gamelan (sources CC/OSC)
-        gs.gong=gs.gong*0.80 ; gs.colo=gs.colo*0.80 ; gs.saron=gs.saron*0.82 ; gs.bonang=gs.bonang*0.85 ; gs.suling=gs.suling*0.90 end
+        gs.gong=gs.gong*0.80 ; gs.colo=gs.colo*0.80 ; gs.saron=gs.saron*0.82 ; gs.bonang=gs.bonang*0.85
+        gs.suling=gs.suling*0.90 ; gs.gender=gs.gender*0.88 ; gs.kendang=gs.kendang*0.78 end
       for i = 1, 8 do mgen_ch[i].energy = (mgen_ch[i].energy or 0) * 0.88 end   -- decay activite par piste MG1-8
       -- sources actives (INPUT/METABO/COMP/MGEN, combinables) : on prend la plus FORTE
       local s = niakaby.src or { input = true }
@@ -5053,6 +5074,8 @@ function enc(n, d)
       niaka_route_dev = util.clamp(niaka_route_dev + d, 1, 4)   -- E2 : choisit le DEVICE
     elseif page == 24 then
       niakaby.enc_src(2, d)
+    elseif page == 65 then
+      niakaby.gam_route_enc(2, d)
     elseif page == 63 then
       niaka_metabo_depth = util.clamp(niaka_metabo_depth + d * 0.05, 0, 1)   -- META>NIAKA : profondeur
     elseif page == 25 then
@@ -5253,6 +5276,8 @@ function enc(n, d)
       niaka_ch[m][niaka_route_dev] = util.clamp(niaka_ch[m][niaka_route_dev] + d, 1, 16)
     elseif page == 24 then
       niakaby.enc_src(3, d)
+    elseif page == 65 then
+      niakaby.gam_route_enc(3, d)
     elseif page == TB_PAGE then
       if tb_k1_down then tb_thr = util.clamp(tb_thr - d * 0.004, 0.005, 0.30) ; tb_k1_moved = true   -- K1 maintenu : sensibilite (droite = +)
       else tb_slot_cur = util.clamp(tb_slot_cur + d, 1, CORPUS_SLOTS) end                             -- parcourt les samples
@@ -5360,6 +5385,7 @@ function key(n, z)
     redraw() ; return
   end
   if page == 24 then niakaby.key_src(n) ; redraw() ; return end
+  if page == 65 then niakaby.gam_route_key(n) ; redraw() ; return end   -- GAMELAN ROUTE : K2 = canal defaut
   if page == 25 then
     if n == 2 then meta_mgen_scope = (meta_mgen_scope == 1) and 2 or 1
     elseif n == 3 then meta_shake_mgen() end
@@ -6197,6 +6223,7 @@ function redraw()
   if page == 22 then niakaby.redraw() ; return end
   if page == 62 then niakaby.redraw_seq() ; return end   -- SEQUENCEUR de groove
   if page == 24 then niakaby.redraw_src() ; return end
+  if page == 65 then niakaby.redraw_gam_route() ; return end   -- GAMELAN : routing par section (canal MIDI)
   if page == 23 then                               -- NIAKABY ROUTE (page dediee, vue PAR DEVICE)
     screen.clear() ; screen.font_size(8)
     local mn = (niakaby and niakaby.mode_names) or {"NOTE","FOLLOW","AUTO","BLEND","ARP"}

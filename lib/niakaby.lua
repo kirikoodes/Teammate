@@ -86,7 +86,13 @@ M.release_t = 0.28       -- chevauchement/release des notes sortantes
 M.sil_rel   = 0.45       -- silence avant de relacher l'accord en NOTE
 M.gam_tune_all = false   -- quand GAMLN joue : accorde MGEN + METABO + autres couches sur la gamme gamelan
 -- energie PAR SECTION du gamelan (0..1, pulse a chaque frappe, decroit cote main) -> sources CC/OSC
-M.gam_sect = { gong = 0, colo = 0, saron = 0, bonang = 0, suling = 0 }
+M.gam_sect = { gong = 0, colo = 0, saron = 0, bonang = 0, suling = 0, gender = 0, kendang = 0 }
+-- ROUTING PAR SECTION : chaque section du gamelan peut sortir sur SON canal MIDI (0 = canal par
+-- defaut de la couche). Permet d'envoyer chaque instrument vers un synthe/une voix differente.
+M.GAM_SECTIONS   = { "gong", "colo", "saron", "bonang", "gender", "suling", "kendang" }
+M.GAM_SECT_NAMES = { "GONG", "COLOTOM", "SARON", "BONANG", "GENDER", "SULING", "KENDANG" }
+M.gam_ch         = { gong = 0, colo = 0, saron = 0, bonang = 0, gender = 0, suling = 0, kendang = 0 }
+M.gam_ch_cur     = 1     -- curseur du sous-menu de routing
 
 -- callbacks fournis par le script principal
 M.note_on  = nil    -- function(note, vel) : route via M.active_route (couche courante)
@@ -623,11 +629,12 @@ local function gam_note(deg, r)
   return n
 end
 
-local function gam_fire(note, vel, ring)
-  if M.note_on then M.note_on(note, math.max(1, math.min(127, math.floor(vel or 80)))) end
+-- joue une frappe gamelan : note + extinction apres 'ring' s. section = cle de routing (canal propre).
+local function gam_fire(note, vel, ring, section)
+  if M.note_on then M.note_on(note, math.max(1, math.min(127, math.floor(vel or 80))), section) end
   if M.note_off and clock and clock.run then
-    local held = note ; local dur = ring or 0.3
-    clock.run(function() clock.sleep(dur) ; if M.note_off then M.note_off(held) end end)
+    local held = note ; local dur = ring or 0.3 ; local sec = section
+    clock.run(function() clock.sleep(dur) ; if M.note_off then M.note_off(held, sec) end end)
   end
 end
 
@@ -689,46 +696,68 @@ function M.gamelan_tick(vel, m)
   local nsc = #(gam_scale_tbl(L))
   local gs  = M.gam_sect                                     -- energie par section (sources CC/OSC)
 
+  -- ================= KENDANG (tambour) : LE CHEF D'ORCHESTRE / metronome de l'ensemble =================
+  -- Notes de batterie FIXES (non accordees) : a router vers un synthe de percu via le sous-menu.
+  do
+    local KD_DONG, KD_TAK, KD_TUK = 36, 40, 43
+    if p == 0 then gam_fire(KD_DONG, bv * 0.9, 0.2, "kendang") ; gs.kendang = 1           -- gros accent (dong) sur le gong
+    elseif sub == 0 then
+      local strong = (beat % nong == nong - 1) or (beat % nong == math.floor(nong / 2))
+      gam_fire(strong and KD_DONG or KD_TAK, bv * (strong and 0.7 or 0.5), 0.15, "kendang")
+      gs.kendang = math.max(gs.kendang, 0.6)
+    end
+    if (ir >= 3 or (var > 0 and beat >= n - nong)) and (sub == 1 or sub == 3) then         -- remplissage (irama dense / accelerando)
+      gam_fire(KD_TUK, bv * 0.35, 0.1, "kendang")
+    end
+  end
+
   -- ================= STRUCTURE COLOTOMIQUE (ponctuation du cycle) =================
-  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2) ; gs.gong = 1 end              -- GONG AGENG (debut du gongan)
-  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6) ; gs.gong = math.max(gs.gong, 0.8) end -- GONG SUWUKAN (milieu)
-  if sub == 0 and (beat % nong == nong - 1) then                                         -- KENONG (fin de nongan, note-but)
+  if p == 0 then gam_fire(gam_note(1, -2), bv * 0.95, 3.2, "gong") ; gs.gong = 1 end       -- GONG AGENG (debut du gongan)
+  if p == math.floor(total / 2) then gam_fire(gam_note(5 % nsc + 1, -2), bv * 0.7, 2.6, "gong") ; gs.gong = math.max(gs.gong, 0.8) end -- GONG SUWUKAN (milieu)
+  if sub == 0 and (beat % nong == nong - 1) then                                          -- KENONG (fin de nongan, note-but)
     local gi = math.floor(beat / nong) + 1
-    gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5) ; gs.colo = 1
+    gam_fire(gam_note((L.gam_seleh and L.gam_seleh[gi]) or a, -1), bv * 0.8, 1.5, "colo") ; gs.colo = 1
   end
-  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then                -- KEMPUL (entre les kenong)
-    gam_fire(gam_note(a, -1), bv * 0.58, 1.1) ; gs.colo = math.max(gs.colo, 0.7)
+  if sub == 0 and beat > 0 and (beat % nong == math.floor(nong / 2)) then                 -- KEMPUL (entre les kenong)
+    gam_fire(gam_note(a, -1), bv * 0.58, 1.1, "colo") ; gs.colo = math.max(gs.colo, 0.7)
   end
-  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1) ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK (contretemps mat)
+  if sub == 2 and (beat % 2 == 0) then gam_fire(gam_note(a, 0), bv * 0.3, 0.1, "colo") ; gs.colo = math.max(gs.colo, 0.35) end  -- KETHUK
 
   -- ================= FAMILLE SARON (melodie-noyau sur 3 octaves) =================
   if sub == 0 then
-    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45)                                            -- SARON BARUNG (noyau)
-    gam_fire(gam_note(a, -1), bv * 0.55, 0.7)                                             -- DEMUNG (octave en dessous, poids grave)
+    gam_fire(gam_note(a, 0),  bv * 0.72, 0.45, "saron")                                   -- SARON BARUNG (noyau)
+    gam_fire(gam_note(a, -1), bv * 0.55, 0.7,  "saron")                                   -- DEMUNG (octave en dessous)
     gs.saron = 1
   end
-  if ir >= 2 and (sub == 0 or sub == 2) then                                             -- PEKING (octave au-dessus, double le balungan)
-    local pk = (sub == 0) and a or nb                                                    -- 2e frappe anticipe la note suivante
-    gam_fire(gam_note(pk, 1), bv * 0.5, 0.2) ; gs.saron = math.max(gs.saron, 0.7)
+  if ir >= 2 and (sub == 0 or sub == 2) then                                              -- PEKING (octave au-dessus, double)
+    gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.5, 0.2, "saron") ; gs.saron = math.max(gs.saron, 0.7)
+  end
+
+  -- ================= GENDER : coeur battant du balungan (metallophone sustain, 2 mains kempyung) =================
+  if ir >= 2 and (sub == 0 or sub == 2) then
+    local gn = (sub == 0) and a or nb
+    gam_fire(gam_note(gn, 0),     bv * 0.4,  0.55, "gender")                               -- main gauche (noyau)
+    gam_fire(gam_note(gn + 2, 1), bv * 0.32, 0.55, "gender")                               -- main droite : kempyung (2 degres au-dessus, tenu)
+    gs.gender = 1
   end
 
   -- ================= ELABORATION (bonang) : simple -> KOTEKAN interlock 2 parties =================
   local dens = ({ 0, 2, 4, 4 })[ir] or 2
-  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end               -- rafale
-  if dens == 2 then                                                                      -- MIPIL simple (bonang barung seul)
+  if var > 0 and dens > 0 and math.random() < var * 0.15 then dens = 4 end                -- rafale
+  if dens == 2 then                                                                       -- MIPIL simple (bonang barung seul)
     if sub % 2 == 0 then
       local k = math.floor(sub / 2)
-      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18) ; gs.bonang = 1
+      gam_fire(gam_note((k % 2 == 0) and a or nb, 1), bv * 0.42, 0.18, "bonang") ; gs.bonang = 1
     end
-  elseif dens >= 4 then                                                                  -- KOTEKAN : barung (polos) / panerus (sangsih) imbriques
-    if sub % 2 == 0 then gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.42, 0.15)   -- polos : subdivisions paires, octave +1
-    else                 gam_fire(gam_note((sub == 1) and nb or a, 2), bv * 0.36, 0.13) end -- sangsih : impaires, octave +2 -> ligne continue scintillante
+  elseif dens >= 4 then                                                                   -- KOTEKAN : barung (polos) / panerus (sangsih)
+    if sub % 2 == 0 then gam_fire(gam_note((sub == 0) and a or nb, 1), bv * 0.42, 0.15, "bonang")
+    else                 gam_fire(gam_note((sub == 1) and nb or a, 2), bv * 0.36, 0.13, "bonang") end
     gs.bonang = 1
   end
 
-  -- ================= VOIX CHANTANTE (suling / gender) : flotte sur le haut, aux irama denses =================
+  -- ================= VOIX CHANTANTE (suling) : flotte sur le haut, aux irama denses =================
   if ir >= 3 and sub == 0 and (beat % 2 == 0) then
-    gam_fire(gam_note(a, 2), bv * 0.3, 0.9) ; gs.suling = 1                               -- note aigue tenue, "souffle"
+    gam_fire(gam_note(a, 2), bv * 0.3, 0.9, "suling") ; gs.suling = 1                      -- note aigue tenue, "souffle"
   end
 
   L.gpulse = (L.gpulse + 1) % total
@@ -993,6 +1022,41 @@ function M.redraw_src()
   screen.level(15); screen.move(126, 58); screen.text_right(kftxt)
   screen.level(4);  screen.move(2, 64);  screen.text("E2 sel  K3 src")
   screen.level(M.hold and 15 or 5);  screen.move(126, 64);  screen.text_right("K2 HOLD " .. (M.hold and "ON" or "off"))
+  screen.update()
+end
+
+-- ===== SOUS-MENU ROUTING DES SECTIONS GAMELAN (un canal MIDI par instrument) =====
+function M.gam_route_enc(n, d)
+  if n == 2 then
+    M.gam_ch_cur = ((M.gam_ch_cur - 1 + d) % #M.GAM_SECTIONS) + 1
+  elseif n == 3 then
+    local k = M.GAM_SECTIONS[M.gam_ch_cur]
+    M.gam_ch[k] = util.clamp((M.gam_ch[k] or 0) + d, 0, 16)   -- 0 = canal par defaut de la couche
+  end
+end
+
+function M.gam_route_key(n)
+  if n == 2 then                                              -- K2 : remet la section sur le canal par defaut
+    local k = M.GAM_SECTIONS[M.gam_ch_cur] ; M.gam_ch[k] = 0
+  end
+end
+
+function M.redraw_gam_route()
+  screen.clear() ; screen.font_size(8)
+  screen.level(15) ; screen.move(2, 8) ; screen.text("GAMELAN ROUTE")
+  screen.level(4)  ; screen.move(126, 8) ; screen.text_right("canal/section")
+  screen.level(3)  ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
+  local ys = { 20, 26, 32, 38, 44, 50, 56 }
+  for i = 1, #M.GAM_SECTIONS do
+    local k   = M.GAM_SECTIONS[i]
+    local ch  = M.gam_ch[k] or 0
+    local sel = (i == M.gam_ch_cur)
+    screen.level(sel and 15 or 5) ; screen.move(0, ys[i])
+    screen.text((sel and ">" or " ") .. (M.GAM_SECT_NAMES[i] or k))
+    screen.level((ch > 0) and 15 or 3) ; screen.move(126, ys[i])
+    screen.text_right(ch > 0 and ("ch " .. ch) or "defaut")
+  end
+  screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2 sel  E3 canal  K2 defaut")
   screen.update()
 end
 
