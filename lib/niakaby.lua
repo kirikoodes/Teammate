@@ -81,7 +81,7 @@ M.GAM_IRAMA = {
   { b = 8, pk = 4, gd = 4, su = 1, kf = 3 },   -- RANGKEP2 : kendang en roulement
   { b = 8, pk = 4, gd = 4, su = 1, kf = 3 },   -- UDAN     : "pluie" - tout au maximum
 }
-local GAM_SUB = 8        -- subdivisions par temps de balungan (grille fine -> irama denses possibles)
+local GAM_SUB = 4        -- subdivisions par temps de balungan (4 = charge MIDI raisonnable ; at() plafonne les densites)
 
 -- ce que NIAKABY ecoute (combinable) -> PARTAGE par toutes les couches
 M.src        = { input = true, metabo = false, comp = false, mgen = true, snot = false }
@@ -841,7 +841,6 @@ local GAM_UNI_CELLS = {
   { 1/6, 1/6, 1/6, 1/6, 1/6, 1/6 },                    -- sextolet (trait rapide)
   { 0.5, 0.25, 0.25 },                                 -- croche + 2 doubles
   { 0.25, 0.25, 1/6, 1/6, 1/6 },                       -- mix droit + triolet
-  { 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125, 0.125 },  -- trait de triples-croches
 }
 -- borne un degre dans ~2 octaves en le "repliant" (contour qui rebondit aux extremes)
 local function gam_reflect(deg, nsc)
@@ -852,7 +851,6 @@ end
 -- UNE frappe a l'unisson : toutes les sections sur le meme degre, etale en octaves (M.cur = L requis)
 local function gam_uni_strike(deg, v, ring)
   gam_fire(gam_note(deg, 0),  v * 0.9,  ring,        "saron")
-  gam_fire(gam_note(deg, -1), v * 0.7,  ring,        "saron")
   gam_fire(gam_note(deg, 1),  v * 0.72, ring * 0.8,  "bonang")
   gam_fire(gam_note(deg, 0),  v * 0.55, ring * 1.1,  "gender")
   gam_fire(gam_note(deg, 2),  v * 0.5,  ring * 0.8,  "suling")
@@ -911,7 +909,7 @@ local function gam_burst_player(L)
       -- TRAIT RAPIDE : petit run serre a l'unisson
       local len = math.random(3, 6)
       local dir = (math.random(2) == 1) and 1 or -1
-      local sp  = (math.random(2) == 1) and (1/6) or 0.125
+      local sp  = (math.random(2) == 1) and (1/6) or 0.25
       gam_fire(36, 108 * 0.8, 0.1, "kendang")
       for i = 1, len do
         if not (L.gam_burst and M.on and L.mode == 6) then break end

@@ -4746,25 +4746,24 @@ function init()
   -- envoi gamelan par SECTION : device choisi (ou tous ceux de la couche), canal choisi (ou defaut),
   -- note imposee (ou note melodique naturelle). Routing "parfait" par instrument.
   local gam_active = {}    -- registre des notes gamelan REELLEMENT envoyees : "d:ch:note" -> compte
+  -- Chaque section gamelan sort sur UN SEUL device (anti-flood : jamais en broadcast sur tous les
+  -- synthes a la fois) : le device explicite (gam_dev>0), sinon le PREMIER device coche de la couche.
   local function gam_send(on, note, vel, section)
+    if not section then return false end                         -- pas une section gamelan -> routing normal
     local chov = niakaby.gam_ch     and niakaby.gam_ch[section]     or 0
     local dvov = niakaby.gam_dev    and niakaby.gam_dev[section]    or 0
     local ntov = niakaby.gam_note_ov and niakaby.gam_note_ov[section] or -1
-    if chov <= 0 and dvov <= 0 and ntov < 0 then return false end   -- rien de personnalise -> routing normal
     local outn = (ntov >= 0) and ntov or note
-    for d = 1, 4 do
-      if midi_outs[d] and niaka_on[6] and niaka_on[6][d] and (dvov == 0 or dvov == d) then
-        local ch = (chov > 0) and chov or (niaka_ch[6] and niaka_ch[6][d]) or 1
-        local key = d .. ":" .. ch .. ":" .. outn
-        if on then
-          local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
-          midi_outs[d]:note_on(outn, v, ch)
-          gam_active[key] = (gam_active[key] or 0) + 1
-        else
-          midi_outs[d]:note_off(outn, 0, ch)
-          local c = (gam_active[key] or 0) - 1 ; gam_active[key] = (c > 0) and c or nil
-        end
-      end
+    local d = dvov
+    if d <= 0 then for i = 1, 4 do if niaka_on[6] and niaka_on[6][i] then d = i break end end end
+    if d <= 0 or not midi_outs[d] then return true end           -- aucune cible : on NE broadcast pas
+    local ch = (chov > 0) and chov or (niaka_ch[6] and niaka_ch[6][d]) or 1
+    local key = d .. ":" .. ch .. ":" .. outn
+    if on then
+      local v = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[7] or 1) + 0.5)))
+      midi_outs[d]:note_on(outn, v, ch) ; gam_active[key] = (gam_active[key] or 0) + 1
+    else
+      midi_outs[d]:note_off(outn, 0, ch) ; local c = (gam_active[key] or 0) - 1 ; gam_active[key] = (c > 0) and c or nil
     end
     return true
   end
@@ -4831,10 +4830,10 @@ function init()
       end
     end)
   end
-  -- Couche GAMELAN(6) : grille fine (1/8 de temps = 8 subdivisions/temps) pour les irama denses.
+  -- Couche GAMELAN(6) : grille (1/4 de temps = 4 subdivisions/temps ; charge MIDI raisonnable).
   clock.run(function()
     while true do
-      clock.sync(1 / 8)
+      clock.sync(1 / 4)
       if niakaby.on and niakaby.layer_active[6] and niakaby.gamelan_tick then pcall(niakaby.gamelan_tick, 96, 6) end
     end
   end)
