@@ -4748,6 +4748,9 @@ function init()
   local gam_active = {}    -- registre des notes gamelan REELLEMENT envoyees : "d:ch:note" -> compte
   -- Chaque section gamelan sort sur UN SEUL device (anti-flood : jamais en broadcast sur tous les
   -- synthes a la fois) : le device explicite (gam_dev>0), sinon le PREMIER device coche de la couche.
+  local function gam_conn(d)   -- device existant ET physiquement connecte (evite de blaster un device qui clignote)
+    return d and d >= 1 and midi_outs[d] and midi.vports[d] and midi.vports[d].connected
+  end
   local function gam_send(on, note, vel, section)
     if not section then return false end                         -- pas une section gamelan -> routing normal
     local chov = niakaby.gam_ch     and niakaby.gam_ch[section]     or 0
@@ -4755,8 +4758,12 @@ function init()
     local ntov = niakaby.gam_note_ov and niakaby.gam_note_ov[section] or -1
     local outn = (ntov >= 0) and ntov or note
     local d = dvov
-    if d <= 0 then for i = 1, 4 do if niaka_on[6] and niaka_on[6][i] then d = i break end end end
-    if d <= 0 or not midi_outs[d] then return true end           -- aucune cible : on NE broadcast pas
+    if d > 0 then
+      if not gam_conn(d) then return true end                    -- device explicite deconnecte -> on n'envoie rien
+    else
+      d = 0 ; for i = 1, 4 do if niaka_on[6] and niaka_on[6][i] and gam_conn(i) then d = i break end end
+    end
+    if d <= 0 or not midi_outs[d] then return true end           -- aucune cible connectee : on NE broadcast pas
     local ch = (chov > 0) and chov or (niaka_ch[6] and niaka_ch[6][d]) or 1
     local key = d .. ":" .. ch .. ":" .. outn
     if on then
