@@ -380,6 +380,7 @@ mclk_sync_ext    = true
 clock_ext_applied = false -- etat applique (anti-spam de params:set)
 
 function apply_ext_clock(on)
+  if crew and crew.link then return end   -- CREW/Link epingle : l'horloge reseau prime, on ne bascule pas
   if on == clock_ext_applied then return end
   clock_ext_applied = on
   if on then
@@ -2951,6 +2952,13 @@ else
 end
 _niaka_ok = nil ; _niaka_mod = nil
 
+-- CREW : ensemble de plusieurs Norns sur le reseau (horloge Link + bus OSC de
+-- declenchement a distance). Chargement defensif : Teammate marche sans.
+_crew_ok, _crew_mod = pcall(include, 'lib/crew')   -- globales (pas de 'local' : limite 200 locals du chunk)
+if _crew_ok and type(_crew_mod) == "table" then crew = _crew_mod
+else crew = nil ; print("CREW indisponible (lib/crew.lua) : " .. tostring(_crew_mod)) end
+_crew_ok = nil ; _crew_mod = nil
+
 -- MIND : couche d'ecoute partagee (observation). Chargement defensif aussi.
 mind = nil
 _mind_ok, _mind_mod = pcall(include, 'lib/mind')
@@ -3959,6 +3967,7 @@ NAV_CATS = {
   { n = "EFX",    pg = {55,56,57},       arm = nil },   -- 55 reverb ; 56 glitch ; 57 delai (echo de grains)
   -- ROUTE (hub central page 59) retire du menu : le routing est deja dans chaque sous-menu.
   { n = "MIX",    pg = {64},             arm = nil },   -- 64 = volume par organe (egaliser les niveaux)
+  { n = "CREW",   pg = {66,67},          arm = nil },   -- 66 = declenchement reseau ; 67 = config (unite/Link/quant)
   { n = "AGENT",  pg = {33,31,32,42},    arm = nil },
 }
 home_cursor = 1
@@ -4168,6 +4177,8 @@ function state_save()
       n_gamch=niakaby.gam_ch, n_gamdev=niakaby.gam_dev, n_gamnote=niakaby.gam_note_ov, n_gamxp=niakaby.gam_xpose,
       n_layers = (niakaby.save_state and niakaby.save_state()) or nil,   -- toutes les couches (reglages PAR mode)
       n_layers_mig = 2,                                                   -- marqueur : routing deja migre vers le modele couches
+      crew = crew and { id=crew.id, on=crew.on, link=crew.link, quant=crew.quant,   -- CREW : identite + reglages ensemble
+        peers_mode=crew.peers_mode, hosts=crew.hosts, out_dev=crew_out_dev, out_ch=crew_out_ch } or nil,
     }
     tab.save(st, norns.state.data .. "state.data")
   end)
@@ -4225,6 +4236,14 @@ function state_load()
       if type(st.osco.tmode)=="table" then for i=1,OSCO_N do osco_lanes[i].tmode = st.osco.tmode[i] or 0 end
       elseif type(st.osco.trig)=="table" then for i=1,OSCO_N do osco_lanes[i].tmode = st.osco.trig[i] and 1 or 0 end end   -- migre l'ancien booleen
       if st.osco.armed ~= nil then osco_on = st.osco.armed end   -- l'armement OSC OUT est restaure au demarrage
+    end
+    if type(st.crew)=="table" and crew then                      -- CREW : identite + reglages ensemble
+      crew.id = g(st.crew.id, crew.id) ; crew.quant = g(st.crew.quant, crew.quant)
+      crew.peers_mode = g(st.crew.peers_mode, crew.peers_mode)
+      if type(st.crew.hosts)=="table" then crew.hosts = st.crew.hosts end
+      if st.crew.on ~= nil then crew.on = st.crew.on end
+      crew_out_dev = g(st.crew.out_dev, crew_out_dev or 1) ; crew_out_ch = g(st.crew.out_ch, crew_out_ch or 1)
+      if st.crew.link then crew.apply_link(true) end
     end
     if st.perf_mode ~= nil then perf_mode = st.perf_mode end      -- mode RECHERCHE/PERFORMANCE memorise
     if type(st.live)=="table" then live_restore = st.live end     -- modes ouverts a rallumer (applique apres le boot)
@@ -4342,6 +4361,7 @@ function init()
   last_sound_t = util.time()
   -- LORA : reception des messages depuis le pont OSC externe (port OSC du norns : 10111)
   osc.event = function(path, args, from)
+    if crew and crew.handle_osc(path, args, from) then return end   -- CREW : ensemble reseau (prioritaire)
     if path == "/teammate/subscribe" then   -- l'app numero-vision s'abonne : on retient son IP
       if from then
         vision_ip = from[1] ; vision_seen_t = util.time()
@@ -4414,6 +4434,34 @@ function init()
   audio.level_monitor(1.0)
   sc_init()
   poto_start_t = util.time()
+
+  -- CREW : ensemble reseau. Branche les callbacks d'execution locale (ce que
+  -- fait CETTE unite quand elle recoit une commande) + annonce de presence.
+  if crew then
+    crew_out_dev = crew_out_dev or 1 ; crew_out_ch = crew_out_ch or 1
+    crew.setup(osc.send, {
+      note = function(note, vel, dur)                 -- jouer une note sur le synthe local
+        local d = midi_outs[crew_out_dev] ; if not d then return end
+        local n = math.floor((note or 60) + 0.5)
+        local v = math.max(1, math.min(127, math.floor((vel or 100) + 0.5)))
+        pcall(function() d:note_on(n, v, crew_out_ch) end)
+        clock.run(function() clock.sleep(dur or 0.25) ; pcall(function() d:note_off(n, 0, crew_out_ch) end) end)
+      end,
+      mgen = function(cmd)                            -- piloter MGEN local
+        if cmd == "start" then if not mgen_running then mgen_gen_all() ; mgen_start() end
+        elseif cmd == "stop" then if mgen_running then mgen_stop() end
+        elseif cmd == "regen" then mgen_gen_all() end
+      end,
+      gam = function(section)                         -- lancer une section gamelan locale
+        if niakaby and niakaby.gam_fire_section then pcall(niakaby.gam_fire_section, section) end
+      end,
+      niak = function(cmd)                            -- commande NIAKABY locale
+        if niakaby and niakaby.crew_cmd then pcall(niakaby.crew_cmd, cmd) end
+      end,
+    })
+    if crew.link then crew.apply_link(true) end
+    clock.run(function() while true do if crew.on then crew.hello() end ; clock.sleep(2.0) end end)
+  end
 
   local pa = poll.set("amp_in_l",   on_rms)
   local pp = poll.set("pitch_in_l", on_freq)
@@ -5044,6 +5092,16 @@ function enc(n, d)
     end
     redraw() ; return
   end
+  if crew and (page == 66 or page == 67) and n ~= 1 then           -- CREW : E2/E3 (E1 reste la nav)
+    if page == 66 then
+      if n == 2 then crew.target = util.clamp(crew.target + d, 0, crew.NUNITS)
+      elseif n == 3 then crew.sel = util.clamp(crew.sel + d, 1, #crew.ACTIONS) end
+    else                                                            -- page 67 config
+      if n == 2 then crew.id = util.clamp(crew.id + d, 1, crew.NUNITS)
+      elseif n == 3 then crew.quant = util.clamp(crew.quant + d, 0, 2) end
+    end
+    redraw() ; return
+  end
   if n == 1 then
     if page == 27 then
       home_cursor = ((home_cursor - 1 + d) % #NAV_CATS) + 1        -- HUB : deplace le curseur
@@ -5362,6 +5420,19 @@ function key(n, z)
       local c = NAV_CATS[nav_exit_cat]
       if n == 3 then nav_exit = false ; page = nav_exit_yes and 27 or (c and c.pg[1] or 27)
       elseif n == 2 then nav_exit = false ; page = c and c.pg[1] or 27 end
+    end
+    redraw() ; return
+  end
+  if crew and (page == 66 or page == 67) and (n == 2 or n == 3) then   -- CREW : K2/K3 (K1 reste la nav)
+    if z == 1 then
+      if page == 66 then
+        if n == 2 then crew.on = not crew.on ; if crew.on then crew.hello() end
+        else if crew.on then crew.fire() end end                       -- K3 = GO (declenche l'action)
+      else                                                             -- page 67 config
+        if n == 2 then crew.apply_link(not crew.link)                  -- K2 = horloge Link on/off
+        else crew.peers_mode = (crew.peers_mode % 2) + 1 end           -- K3 = broadcast / hotes
+      end
+      pcall(state_save)                                                -- persiste les reglages CREW
     end
     redraw() ; return
   end
@@ -5839,6 +5910,45 @@ function draw_route_page(st, label, curdev)
   screen.update()
 end
 
+-- ===== CREW : pages reseau (66 = declenchement, 67 = config) =====
+function crew_tgt_name() if not crew then return "" end return (crew.target == 0) and "TOUTES" or ("U" .. crew.target) end
+
+function crew_redraw()
+  screen.clear() ; screen.font_size(8)
+  if not crew then screen.level(4) ; screen.move(2, 20) ; screen.text("CREW indispo") ; screen.update() ; return end
+  screen.level(15) ; screen.move(2, 8) ; screen.text("CREW  U" .. crew.id)
+  screen.level(crew.on and 15 or 3) ; screen.move(126, 8) ; screen.text_right(crew.on and "BUS ON" or "bus off")
+  screen.level(3) ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
+  screen.level(6) ; screen.move(2, 22) ; screen.text("vers")
+  screen.level(15) ; screen.move(34, 22) ; screen.text(crew_tgt_name())
+  screen.level(6) ; screen.move(2, 33) ; screen.text("quoi")
+  local act = crew.ACTIONS[crew.sel]
+  screen.level(15) ; screen.move(34, 33) ; screen.text(act and act.label or "?")
+  screen.level(4) ; screen.move(126, 33) ; screen.text_right(crew.QNAMES[crew.quant + 1] or "")
+  local ps = crew.active_peers()
+  screen.level(ps[1] and 10 or 3) ; screen.move(2, 46)
+  if #ps == 0 then screen.text("pairs: aucun")
+  else local s = "pairs:" ; for _, id in ipairs(ps) do s = s .. " U" .. id end ; screen.text(s) end
+  if crew.last_rx and (util.time() - crew.last_rx.t) < 3 then
+    screen.level(12) ; screen.move(2, 55) ; screen.text("<U" .. tostring(crew.last_rx.from) .. " " .. tostring(crew.last_rx.txt))
+  end
+  screen.level(4) ; screen.move(2, 63) ; screen.text("E2cible E3quoi")
+  screen.level(4) ; screen.move(126, 63) ; screen.text_right("K2bus K3 GO")
+  screen.update()
+end
+
+function crew_redraw_cfg()
+  screen.clear() ; screen.font_size(8)
+  if not crew then screen.level(4) ; screen.move(2, 20) ; screen.text("CREW indispo") ; screen.update() ; return end
+  screen.level(15) ; screen.move(2, 8) ; screen.text("CREW CONFIG") ; screen.level(3) ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
+  screen.level(6) ; screen.move(2, 22) ; screen.text("unite") ; screen.level(15) ; screen.move(48, 22) ; screen.text("U" .. crew.id .. " /" .. crew.NUNITS)
+  screen.level(6) ; screen.move(2, 33) ; screen.text("Link") ; screen.level(crew.link and 15 or 3) ; screen.move(48, 33) ; screen.text(crew.link and "ON (horloge commune)" or "off")
+  screen.level(6) ; screen.move(2, 44) ; screen.text("quant") ; screen.level(15) ; screen.move(48, 44) ; screen.text(crew.QNAMES[crew.quant + 1] or "")
+  screen.level(6) ; screen.move(2, 55) ; screen.text("reseau") ; screen.level(15) ; screen.move(48, 55) ; screen.text((crew.PMNAMES[crew.peers_mode] or "") .. (crew.ip and ("  " .. crew.ip) or ""))
+  screen.level(4) ; screen.move(2, 63) ; screen.text("E2unite E3quant") ; screen.level(4) ; screen.move(126, 63) ; screen.text_right("K2Link K3res")
+  screen.update()
+end
+
 function redraw()
   screen.clear()
   screen.aa(0)
@@ -6272,6 +6382,8 @@ function redraw()
   if page == 62 then niakaby.redraw_seq() ; return end   -- SEQUENCEUR de groove
   if page == 24 then niakaby.redraw_src() ; return end
   if page == 65 then niakaby.redraw_gam_route() ; return end   -- GAMELAN : routing par section (canal MIDI)
+  if page == 66 then crew_redraw() ; return end                -- CREW : declenchement reseau
+  if page == 67 then crew_redraw_cfg() ; return end            -- CREW : config (unite / Link / quant)
   if page == 23 then                               -- NIAKABY ROUTE (page dediee, vue PAR DEVICE)
     screen.clear() ; screen.font_size(8)
     local mn = (niakaby and niakaby.mode_names) or {"NOTE","FOLLOW","AUTO","BLEND","ARP"}

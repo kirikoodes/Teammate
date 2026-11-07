@@ -707,6 +707,51 @@ function M.gamelan_regen()
   L.gam_balung = b ; L.gam_seleh = goals
 end
 
+-- CREW : jouer A LA DEMANDE une frappe caracteristique d'UNE section (declenchement
+-- reseau depuis une autre unite). Reutilise gam_fire/gam_note -> routage par section.
+function M.gam_fire_section(section, vel)
+  local L = M.cur ; if not L then return end
+  local bv = vel or 96
+  local sc = gam_scale_tbl(L) ; local nsc = #sc
+  local a
+  if L.gam_balung and #L.gam_balung > 0 then a = L.gam_balung[math.random(#L.gam_balung)] or 1
+  else a = math.random(nsc) end
+  local nb = (a % nsc) + 1
+  local g  = M.gam_sect or {}
+  if section == "gong" then
+    gam_fire(gam_note(1, -2), bv * 0.95, 3.2, "gong") ; g.gong = 1
+  elseif section == "colo" or section == "kenong" or section == "kempul" then
+    gam_fire(gam_note(a, -1), bv * 0.8, 1.4, "colo") ; g.colo = 1
+  elseif section == "saron" then
+    gam_fire(gam_note(a, 0),  bv * 0.72, 0.5, "saron")
+    gam_fire(gam_note(a, -1), bv * 0.55, 0.7, "saron") ; g.saron = 1
+  elseif section == "bonang" then
+    gam_fire(gam_note(a, 1),  bv * 0.5,  0.18, "bonang")
+    gam_fire(gam_note(nb, 2), bv * 0.42, 0.14, "bonang") ; g.bonang = 1
+  elseif section == "gender" then
+    gam_fire(gam_note(a, 0),     bv * 0.45, 0.55, "gender")
+    gam_fire(gam_note(a + 2, 1), bv * 0.36, 0.55, "gender") ; g.gender = 1
+  elseif section == "suling" then
+    gam_fire(gam_note(a, 2), bv * 0.33, 1.0, "suling") ; g.suling = 1
+  elseif section == "kendang" then
+    gam_fire(36, bv * 0.9, 0.2, "kendang") ; g.kendang = 1
+  else
+    gam_fire(gam_note(a, 0), bv * 0.7, 0.4, section or "saron")
+  end
+end
+
+-- CREW : commande NIAKABY a distance (declenchement reseau depuis une autre unite)
+function M.crew_cmd(cmd, arg)
+  local L = M.cur ; if not L then return end
+  if cmd == "chord" then
+    play_chord(1, 0, 94)                       -- accord courant (forme chord_idx) sur la tonique
+  elseif cmd == "note" then
+    if M.note_on then M.note_on(tonumber(arg) or 60, 96) end
+  elseif cmd == "mode" then
+    L.mode = (L.mode % #M.mode_names) + 1
+  end
+end
+
 function M.gamelan_tick(vel, m)
   if m then M.use(m) end
   local L = M.cur
