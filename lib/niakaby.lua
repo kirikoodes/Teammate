@@ -980,6 +980,7 @@ function M.gam_toggle_unison()
   if L.gam_uni and not L.gam_uni_run and clock and clock.run then
     clock.run(function() gam_unison_player(L) end)
   end
+  if M.on_gam_change and not M._sync_applying then pcall(M.on_gam_change, "unison", L.gam_uni and 1 or 0) end  -- CREW : propage
 end
 function M.gam_toggle_burst()
   local L = M.L[6]
@@ -988,6 +989,40 @@ function M.gam_toggle_burst()
   if L.gam_burst and not L.gam_burst_run and clock and clock.run then
     clock.run(function() gam_burst_player(L) end)
   end
+  if M.on_gam_change and not M._sync_applying then pcall(M.on_gam_change, "burst", L.gam_burst and 1 or 0) end  -- CREW : propage
+end
+
+-- ===== CREW : synchro d'etat d'ensemble du gamelan =====
+-- Un geste local (toggle/enc irama/gamme) appelle M.on_gam_change(key,val) -> le main diffuse.
+-- Une valeur RECUE s'applique via gam_sync_set -> setters (qui NE rappellent PAS le hook) -> pas de boucle.
+M.on_gam_change = nil
+M._sync_applying = false
+function M.gam_set_unison(on)
+  local L = M.L[6] ; on = on and true or false
+  if (L.gam_uni and true or false) == on then return end
+  L.gam_uni = on
+  if on then L.gam_burst = false
+    if not L.gam_uni_run and clock and clock.run then clock.run(function() gam_unison_player(L) end) end
+  end
+end
+function M.gam_set_burst(on)
+  local L = M.L[6] ; on = on and true or false
+  if (L.gam_burst and true or false) == on then return end
+  L.gam_burst = on
+  if on then L.gam_uni = false
+    if not L.gam_burst_run and clock and clock.run then clock.run(function() gam_burst_player(L) end) end
+  end
+end
+function M.gam_set_irama(v) local L = M.L[6] ; L.gam_irama = util.clamp(math.floor((v or 2) + 0.5), 1, #M.GAM_IRAMA_NAMES) end
+function M.gam_set_scale(v) local L = M.L[6] ; L.gam_scale = ((math.floor((v or 1) + 0.5) - 1) % #M.GAM_SCALES) + 1 end
+function M.gam_sync_set(key, val)   -- applique une valeur recue du reseau (sans re-diffuser)
+  M._sync_applying = true
+  if     key == "scale"  then M.gam_set_scale(val)
+  elseif key == "irama"  then M.gam_set_irama(val)
+  elseif key == "unison" then M.gam_set_unison((tonumber(val) or 0) ~= 0)
+  elseif key == "burst"  then M.gam_set_burst((tonumber(val) or 0) ~= 0)
+  elseif key == "regen"  then M.gamelan_regen() end
+  M._sync_applying = false
 end
 
 -- mise a jour ~30 Hz (mode NOTE) ; m = couche a traiter
@@ -1183,6 +1218,7 @@ function M.enc(n, d)
       end
       if type(L.gam_balung) == "table" then for i = 1, #L.gam_balung do L.gam_balung[i] = remap(L.gam_balung[i]) end end
       if type(L.gam_seleh)  == "table" then for i = 1, #L.gam_seleh  do L.gam_seleh[i]  = remap(L.gam_seleh[i])  end end
+      if M.on_gam_change and not M._sync_applying then pcall(M.on_gam_change, "scale", L.gam_scale) end  -- CREW : propage la gamme
     else
       L.scale_idx = ((L.scale_idx - 1 + d) % #M.scale_names) + 1
     end
@@ -1193,6 +1229,7 @@ function M.enc(n, d)
       L.harm_rate_idx = util.clamp(L.harm_rate_idx + d, 1, #M.HARM_RATE)
     elseif M.mode == 6 then
       L.gam_irama = util.clamp(L.gam_irama + d, 1, #M.GAM_IRAMA_NAMES)
+      if M.on_gam_change and not M._sync_applying then pcall(M.on_gam_change, "irama", L.gam_irama) end  -- CREW : propage l'irama
     else
       L.octave = util.clamp(L.octave + d, -2, 2)
     end

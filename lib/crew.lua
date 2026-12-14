@@ -41,6 +41,9 @@ M.sel        = 1            -- index dans M.ACTIONS
 
 -- actions declenchables depuis la page (envoi)
 M.ACTIONS = {
+  { k = "gsync", a = "regen",  label = "REGEN tous"  },   -- re-randomise MGEN+gamelan de tout le monde
+  { k = "gsync", a = "unison", label = "UNISSON tous"},   -- tutti unisson ensemble
+  { k = "gsync", a = "burst",  label = "BURST tous"  },
   { k = "note", a = 60,       label = "NOTE do"   },
   { k = "mgen", a = "start",  label = "MGEN >"     },
   { k = "mgen", a = "stop",   label = "MGEN []"    },
@@ -55,7 +58,7 @@ M.ACTIONS = {
 }
 
 local _send = nil           -- osc.send injecte par le main
-M.cb = { note = nil, gam = nil, mgen = nil, niak = nil, transport = nil }
+M.cb = { note = nil, gam = nil, mgen = nil, niak = nil, transport = nil, gsync = nil }
 
 -- ---- adressage -------------------------------------------------------------
 function M.compute_bcast()
@@ -103,14 +106,20 @@ function M.send_niak(target, cmd, q)
   raw_send("/crew/niak", { M.id, target or 0, tostring(cmd or "chord"), q or M.quant })
 end
 function M.send_transport(cmd) raw_send("/crew/transport", { M.id, 0, tostring(cmd or "start") }) end
+-- synchro d'etat d'ensemble du gamelan (irama / gamme / unisson / burst / regen) -> TOUTES les unites
+function M.send_gsync(key, val)
+  local v = (type(val) == "boolean") and (val and 1 or 0) or (tonumber(val) or 0)
+  raw_send("/crew/gsync", { M.id, 0, tostring(key or "regen"), v })
+end
 
 -- declenche l'action selectionnee (page CREW, touche FIRE)
 function M.fire()
   local act = M.ACTIONS[M.sel]; if not act then return end
-  if     act.k == "note" then M.send_note(M.target, act.a, 100, 0.25)
-  elseif act.k == "mgen" then M.send_mgen(M.target, act.a)
-  elseif act.k == "gam"  then M.send_gam(M.target, act.a)
-  elseif act.k == "niak" then M.send_niak(M.target, act.a) end
+  if     act.k == "note"  then M.send_note(M.target, act.a, 100, 0.25)
+  elseif act.k == "mgen"  then M.send_mgen(M.target, act.a)
+  elseif act.k == "gam"   then M.send_gam(M.target, act.a)
+  elseif act.k == "niak"  then M.send_niak(M.target, act.a)
+  elseif act.k == "gsync" then M.send_gsync(act.a, 1) end     -- synchro d'ensemble : toujours vers TOUTES
 end
 
 -- ---- reception (appele depuis osc.event ; true = c'etait un msg CREW) ------
@@ -158,6 +167,10 @@ function M.handle_osc(path, args, from)
     local cmd = a[3]
     if M.cb.transport then pcall(M.cb.transport, tostring(cmd)) end
     M.last_rx = { from = from_id, txt = "tr " .. tostring(cmd), t = util.time() }
+  elseif sub == "gsync" then                      -- synchro d'etat d'ensemble du gamelan
+    local key, val = a[3], a[4]
+    if M.cb.gsync then pcall(M.cb.gsync, tostring(key), val) end
+    M.last_rx = { from = from_id, txt = "sync " .. tostring(key), t = util.time() }
   end
   return true
 end

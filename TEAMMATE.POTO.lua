@@ -81,6 +81,20 @@ a2c_on         = false
 a2c_base       = 0     -- fond lisse (detecteur d'attaques)
 a2c_last_t     = 0
 a2c_last_slot  = 0     -- affichage : dernier grain joue
+a2c_vi         = nil   -- A2C : index (dans PLY_V) de la voix softcut en cours, pour la couper (fade) quand l'entree s'arrete
+a2c_tok        = 0     -- A2C : token de cette voix (pour ne couper que si elle n'a pas ete reprise par un autre grain)
+a2c_adapt      = 0.0   -- A2C : FIDELE timbre(0) <-> ADAPTE au registre d'entree(1) ; normalise n'importe quel instrument sur l'etendue de hauteur du corpus
+a2c_fmin       = 0     -- A2C : hauteur la plus GRAVE captee en entree (Hz) pour normaliser
+a2c_fmax       = 0     -- A2C : hauteur la plus AIGUE captee en entree (Hz) pour normaliser
+a2c_k2_down    = false ; a2c_k2_moved = false   -- K2 maintenu sur A2C = shift (E3 -> dosage) ; K2 tap = re-apprend ton registre
+poto_ext_t     = 0     -- POTO SYNTH : derniere fois qu'un seq OSC externe (OrcaGlyph) a joue un grain
+poto_syn_v     = {2, 3, 5, 6}  -- POTO SYNTH : pool de voix softcut DEDIE (polyphonie 4 voix), independant de l'agent
+poto_syn_i     = 1     -- POTO SYNTH : index round-robin dans poto_syn_v
+clone_syn_v    = {2, 3, 5, 6}  -- CLONE : pool de voix DEDIE (4 voix) -> les grains clones ne se volent plus -> fade-out propre (pas de cut sec)
+clone_syn_i    = 1     -- CLONE : index round-robin dans clone_syn_v
+clone_tr       = 1.0   -- CLONE : dosage FIDELE(0) <-> TRANSFORME(1) ; agit sur slice/reverse/pitch des grains clones (K2 maintenu + E3)
+play_tr        = 1.0   -- lu par play_event : multiplicateur de slice/reverse (1 = plein) ; mis a clone_tr le temps d'un echo CLONE
+clone_k2_down  = false ; clone_k2_moved = false   -- K2 maintenu sur CLONE = shift (E3 -> dosage fidele<->transforme)
 -- ===== LONG CAPTURE : 1 long REC (start/stop manuel) -> fragmente en 48 grains =====
 -- grains a pos/dur EXPLICITES (slices egales), features moyennees depuis la timeline du REC.
 -- Meme logique de jeu ensuite (grain le plus proche de l'input). Fade reglable = anti-clic.
@@ -464,7 +478,7 @@ am_k2_down = false ; am_k2_moved = false   -- K2 maintenu sur page 16 = shift (E
 
 local rms_smooth     = 0
 local ply_idx        = 1
-local ply_tokens     = {0, 0}
+local ply_tokens     = {0, 0, 0, 0, 0, 0}   -- 6 cases : le pont POTO peut faire tourner un pool de 4 voix (polyphonie)
 local poto_start_t   = 0.0
 local poto_lead_zone = 0.0   -- zone actuelle du LEAD dans [0, POTO_DUR)
 
@@ -589,10 +603,44 @@ MIX_ST = { 1, 4, 6, 7, 8 }                                         -- streams de
 MIX_NM = { "IMPRO", "MGEN", "METABO", "NIAKA", "PERU" }
 mix_cur = 1                                                        -- curseur organe (page MIX)
 
+-- HAPTIC : TEAMMATE -> AS-SIMT (Tripode, 3 membranes haptiques). GLOBAL (limite 200 locals).
+-- Chaque note jouee par TEAMMATE part aussi vers les membranes : la hauteur devient la frequence
+-- de vibration (grave -> lent, aigu -> rapide), la velocite l'intensite, le registre choisit la membrane
+-- (grave = 1, medium = 2, aigu = 3). Envoi en OSC vers le relais tripode_relay.py (ou un Tripode qui lit l'OSC) :
+--   /tripode/note <membrane 0-2> <freq Hz> <vel 0-127> <duree ms> <stream>
+-- Reglages a chaud par OSC : /haptic/on 0|1 · /haptic/host "ip" · /haptic/port n
+HAPTIC = { on = true, host = "127.0.0.1", port = 10113, max_rate = 40, dur_ms = 140,
+           streams = { true, true, true, true, true, true, true, true },   -- quels organes vibrent (1..8)
+           last_t = 0, budget = 0, sent = 0 }
+function haptic_note(stream, note, vel)
+  local H = HAPTIC
+  if not H.on or not note or (vel or 0) <= 0 then return end
+  if H.streams[stream] == false then return end
+  local now = util.time()                              -- limite de debit (Wi-Fi + membranes)
+  H.budget = math.min(H.max_rate, H.budget + (now - H.last_t) * H.max_rate) ; H.last_t = now
+  if H.budget < 1 then return end
+  H.budget = H.budget - 1
+  local m = (note < 48) and 0 or ((note < 72) and 1 or 2)
+  -- 6 octaves de notes (C1..C7) -> 3 octaves de vibration (35..280 Hz), la ou la peau sent le mieux
+  local hz = math.floor(util.clamp(35 * 2 ^ ((note - 24) / 24), 30, 320) + 0.5)
+  H.sent = H.sent + 1
+  pcall(osc.send, { H.host, H.port }, "/tripode/note", { m, hz, math.floor(vel), H.dur_ms, stream or 0, math.floor(note) })
+end
+
+-- HAPTIC STREAM : controle a chaud du flux audio -> membranes (process python sur le norns, ecoute OSC sur 10113)
+hstream_gain = 2.0 ; hstream_gate = 0.012 ; hstream_muted = false
+hstream_host = "127.0.0.1" ; hstream_port = 10113
+function hstream_send()   -- global (limite 200 locals) : envoie gain + seuil au stream
+  local g = hstream_muted and 0.0 or hstream_gain
+  pcall(osc.send, { hstream_host, hstream_port }, "/tstream/gain", { g })
+  pcall(osc.send, { hstream_host, hstream_port }, "/tstream/gate", { hstream_gate })
+end
+
 local function midi_note_on(stream, note, vel)
   if frag_on and not frag_open then return end   -- SLICER : tranche coupee -> aucune note ne sort (tous les channels)
   -- VOLUME PAR ORGANE : echelle de velocite pour egaliser les organes entre eux (page MIX)
   vel = math.max(1, math.min(127, math.floor((vel or 64) * (organ_vol[stream] or 1) + 0.5)))
+  haptic_note(stream, note, vel)                    -- HAPTIC : la note part aussi vers les membranes du Tripode
   if stream_energy and stream_energy[stream] then   -- suit l'activite du mode (meme sans device MIDI) -> source CC/OSC
     stream_energy[stream] = math.max(stream_energy[stream], (vel or 0) / 127)
   end
@@ -730,7 +778,7 @@ local function play_event(ev, rate_mult, mstream, pan, amp, no_fx)   -- no_fx : 
   local dur = math.min(ev.duration, ev.pos and 2.0 or MAX_DUR)    -- un grain fragmente peut aller jusqu'a 2s
   local base, len, rate = p, dur, 1.0
 
-  if math.random() < SLICE_PROB and dur > SLICE_MIN then
+  if math.random() < SLICE_PROB * play_tr and dur > SLICE_MIN then
     local sl = SLICE_MIN + math.random() * (dur * SLICE_MAX - SLICE_MIN)
     sl   = math.max(SLICE_MIN, math.min(sl, dur - 0.02))
     base = p + math.random() * math.max(0, dur - sl)
@@ -751,7 +799,7 @@ local function play_event(ev, rate_mult, mstream, pan, amp, no_fx)   -- no_fx : 
   softcut.loop_start(v, base)
   softcut.loop_end(v, base + len)
 
-  if math.random() < REV_PROB then
+  if math.random() < REV_PROB * play_tr then
     rate = -1.0
     softcut.position(v, base + len - 0.001)
   else
@@ -2098,19 +2146,50 @@ end
 -- A2C : joue EN DIRECT le grain du corpus le plus proche de ce qui entre (synthese concatenative)
 function a2c_fire()   -- global (limite 200 locals)
   if count < MIN_CORPUS then return end
-  local ref = { rms = cur_rms or 0, freq = cur_freq or 0, centroid = cur_centroid or 0,
+  local cf = cur_freq or 0
+  local ad = util.clamp(a2c_adapt or 0, 0, 1)
+  -- capture de TON registre (grave/aigu) pour normaliser : le registre suit lentement ton jeu
+  if cf > 30 then
+    if (a2c_fmin or 0) < 30 or cf < a2c_fmin then a2c_fmin = cf end
+    if cf > (a2c_fmax or 0) then a2c_fmax = cf end
+    a2c_fmin = a2c_fmin + (cf - a2c_fmin) * 0.01
+    a2c_fmax = a2c_fmax + (cf - a2c_fmax) * 0.01
+  end
+  -- ADAPTE : cible de hauteur = ta position normalisee projetee sur l'etendue du corpus (ignore le timbre)
+  local target = 0
+  if ad > 0.001 and cf > 30 and (a2c_fmax or 0) > (a2c_fmin or 0) + 1 then
+    local cmin, cmax
+    for _, ev in pairs(corpus) do
+      if (ev.freq or 0) > 30 then
+        if not cmin or ev.freq < cmin then cmin = ev.freq end
+        if not cmax or ev.freq > cmax then cmax = ev.freq end
+      end
+    end
+    if cmin and cmax and cmax > cmin then
+      local u = util.clamp((cf - a2c_fmin) / (a2c_fmax - a2c_fmin), 0, 1)
+      target = cmin * (cmax / cmin) ^ u          -- interp geometrique : grave->grain grave, aigu->grain aigu
+    end
+  end
+  local ref = { rms = cur_rms or 0, freq = cf, centroid = cur_centroid or 0,
                 flatness = cur_flatness or 0, duration = 0.2 }
   local best, bd
   for _, ev in pairs(corpus) do
-    local d = distance(ev, ref)
+    local dt = distance(ev, ref)                 -- distance de TIMBRE (fidele)
+    local d  = dt
+    if target > 0 and (ev.freq or 0) > 30 then
+      local dp = math.abs(math.log(ev.freq / target) / 0.6931471805599453)   -- distance en OCTAVES vers la cible normalisee
+      d = (1 - ad) * dt + ad * dp                -- melange timbre <-> registre selon le potard
+    end
     if not bd or d < bd then bd = d ; best = ev end
   end
   if best then
     a2c_last_slot = best.slot
     local amp = util.clamp(0.3 + (cur_rms or 0) * 4, 0.3, 1.0)   -- l'audio suit TON energie live
     clock.run(function()
+      local vi = ply_idx                                           -- voix que play_event va prendre (round-robin)
       play_event({ slot = best.slot, pos = best.pos, freq = best.freq, centroid = best.centroid,
                    flatness = best.flatness, duration = best.duration, rms = cur_rms or 0.1 }, 1.0, 1, nil, amp)
+      a2c_vi = vi ; a2c_tok = ply_tokens[vi]                        -- retient la voix (+ token) pour la couper a la fin de l'entree
     end)
   end
 end
@@ -2462,6 +2541,11 @@ local function on_rms(v)
   if new_gate ~= cur_gate then
     process_gate(new_gate)
     cur_gate = new_gate
+    -- A2C : quand TON entree s'arrete (gate ferme), coupe le grain en cours avec un fade (level slew),
+    -- au lieu de le laisser finir sa duree -> le son colle a ton geste.
+    if new_gate < 0.5 and a2c_on and a2c_vi and ply_tokens[a2c_vi] == a2c_tok then
+      pcall(softcut.level, PLY_V[a2c_vi], 0) ; a2c_vi = nil
+    end
   end
 
   if clone_on and not p_deaf then                       -- CLONE : ANALYSEUR = detecte chaque attaque de ton jeu
@@ -2627,17 +2711,29 @@ function clone_echo(cap)   -- global (limite 200 locals)
       if clone_gen ~= mygen or count < MIN_CORPUS then return end   -- corpus vide / efface -> stop net
       local e = cap[i].e or 0.1
       local f = cap[i].f or 0                                                  -- TA hauteur dominante a cette attaque
-      local best, bd                                                           -- grain du corpus d'energie proche (= timbre)
+      local trc = clone_tr or 1.0
+      local pw  = 2.2 * (1 - trc)                                              -- FIDELE : pondere fort la HAUTEUR dans le choix du grain (suit ton registre) ; TRANSFORME : energie seule
+      local best, bd                                                           -- grain du corpus (energie proche = timbre ; + hauteur proche en mode fidele)
       for _, ev in pairs(corpus) do
-        local d = math.abs((ev.rms or 0) - e)
+        local d = math.abs((ev.rms or 0) - e) / emax                          -- distance d'ENERGIE (normalisee 0..~1)
+        if pw > 0 and f > 30 and (ev.freq or 0) > 30 then
+          d = d + pw * math.abs(math.log(f / ev.freq) / 0.6931471805599453)   -- + distance en OCTAVES (ln2) : va chercher un grain de ton registre
+        end
         if not bd or d < bd then bd = d ; best = ev end
       end
       if best then
         local amp0 = 0.3 + 0.7 * (e / emax)                                    -- l'audio suit TON energie
         local function voice(nf, a)                                            -- joue le grain transpose sur la freq nf
-          local rate = ((best.freq or 0) > 30 and nf > 30) and util.clamp(nf / best.freq, 0.25, 4.0) or 1.0
-          play_event({ slot = best.slot, pos = best.pos, centroid = best.centroid, flatness = best.flatness, freq = nf,
-                       duration = math.min(MAX_DUR, (best.duration or 0.2) * (clone_len or 1.6)), rms = e }, rate, 1, nil, a)
+          local tr   = clone_tr or 1.0                                         -- dosage FIDELE(0) <-> TRANSFORME(1)
+          local rraw = ((best.freq or 0) > 30 and nf > 30) and util.clamp(nf / best.freq, 0.25, 4.0) or 1.0
+          local rate = 1.0 + (rraw - 1.0) * tr                                 -- fidele = pas de repitch ; transforme = transpose plein
+          local ev = { slot = best.slot, pos = best.pos, centroid = best.centroid, flatness = best.flatness, freq = nf,
+                       duration = math.min(MAX_DUR, (best.duration or 0.2) * (clone_len or 1.6)), rms = e }
+          -- POOL DEDIE 4 voix : evite le vol de voix (= cut sec), chaque grain va au bout de son fade. Bascule atomique (play_event >1 voix ne rend pas la main).
+          local _sv, _si, _tr = PLY_V, ply_idx, play_tr
+          PLY_V = clone_syn_v ; ply_idx = clone_syn_i ; play_tr = tr           -- tr pilote aussi slice/reverse dans play_event
+          play_event(ev, rate, 1, nil, a)
+          clone_syn_i = ply_idx ; PLY_V = _sv ; ply_idx = _si ; play_tr = _tr
         end
         local pcs = cap[i].pcs
         if pcs and #pcs >= 2 then                                             -- ACCORD : une voix par classe de hauteur (strum)
@@ -2646,7 +2742,7 @@ function clone_echo(cap)   -- global (limite 200 locals)
           local va = amp0 / (0.6 + 0.4 * #pcs)
           for _, pc in ipairs(pcs) do
             voice(440 * 2 ^ ((baseoct + pc - 69) / 12), va)
-            clock.sleep(0.012)                                                 -- leger strum (2 voix softcut seulement)
+            clock.sleep(0.012)                                                 -- leger strum (pool 4 voix -> l'accord sonne ensemble, fade propre)
           end
         else                                                                   -- mono : ta ligne melodique
           voice((f > 30) and f or (best.freq or 440), amp0)
@@ -2682,7 +2778,7 @@ local function silence_loop()
         goto continue
       end
 
-      if #phrase_buf > 0 and sil_sec < 0.1 and count >= MIN_CORPUS then
+      if comp_on and #phrase_buf > 0 and sil_sec < 0.1 and count >= MIN_CORPUS then   -- comp_on off = ecoute mais se tait
         if math.random() < INTERRUPT_PROB then
           local n_phrase = #phrase_buf
           phrase_analysis = analyze_phrase(phrase_buf)
@@ -2695,13 +2791,13 @@ local function silence_loop()
       if #phrase_buf > 0 and sil_sec >= p_sil_min then
         local n_phrase = #phrase_buf
         phrase_analysis = analyze_phrase(phrase_buf)
-        capture_motif(phrase_buf)
+        capture_motif(phrase_buf)                         -- capture TOUJOURS (il ecoute), meme si comp_on off
         phrase_buf = {}
-        if count >= MIN_CORPUS and math.random() < p_reply then
+        if comp_on and count >= MIN_CORPUS and math.random() < p_reply then   -- mais ne repond que si comp_on
           do_respond(n_phrase, 0.3)
         end
 
-      elseif #phrase_buf == 0 and sil_sec > p_sil_max and count >= MIN_CORPUS then
+      elseif comp_on and #phrase_buf == 0 and sil_sec > p_sil_max and count >= MIN_CORPUS then   -- initiative autonome : SEULEMENT si comp_on
         -- INJECTION : parfois l'agent replace un MOTIF CLONE connu (melange impro + motifs)
         if comp_on and clone_inject and #clone_motifs > 0 and math.random() < 0.33 then   -- respecte le compagnon (coupe = silence)
           clone_echo(clone_motifs[math.random(#clone_motifs)])
@@ -2845,16 +2941,21 @@ local function audio_midi_loop()
           audio_midi_note_off(am_poly_notes[pc]) ; am_poly_notes[pc] = nil
         end
       end
-    elseif cur_gate > 0.5 and cur_freq > 20 then
-      local new_note = freq_to_midi(cur_freq)
-      if new_note then
-        if new_note ~= midi_audio_note then
+    elseif cur_gate > 0.5 then
+      -- NOTE TENUE : tant que le gate reste ouvert (tu tiens le son), on GARDE la note.
+      -- On ne re-declenche QUE si une nouvelle hauteur VALIDE arrive -> un decrochage de pitch
+      -- (cur_freq qui tombe un instant) ne coupe plus la note ; plus besoin de re-attaquer.
+      if cur_freq > 20 then
+        local new_note = freq_to_midi(cur_freq)
+        if new_note and new_note ~= midi_audio_note then
           if midi_audio_note then audio_midi_note_off(midi_audio_note) end
           local vel = math.max(1, math.min(127, math.floor(cur_rms * 800 + 20)))
           audio_midi_note_on(new_note, vel)
           midi_audio_note = new_note
         end
-        -- CC11 = expression (energie) / CC74 = brillance (centroide)
+      end
+      -- expression continue tant qu'une note est tenue (CC11 energie / CC74 brillance)
+      if midi_audio_note then
         for d = 1, 4 do
           if midi_route[5][d] and midi_outs[d] then
             local ch = midi_ch_audio[d]
@@ -3036,6 +3137,60 @@ wifi.snap = function(midi)
   for _, s in ipairs(sc) do local dd = math.abs(s - rel) ; if dd < bd then bd = dd ; best = s end end
   local oct = math.floor((midi - mgen_root) / 12)
   return math.max(0, math.min(127, mgen_root + oct * 12 + best))
+end
+
+-- ===== WIFI -> CORPUS : les notes du WiFi (arpege WIFI MIDI p.35 + rythmes WIFI LINK p.36)
+-- peuvent AUSSI jouer les grains du corpus, EN PLUS du MIDI (qui reste tel quel).
+-- Meme moteur que CLONE (play_event sur le pool dedie 4 voix). Chaque note WiFi -> un grain
+-- choisi selon le SIGNAL du reseau (fort = grain sombre/plein, faible = brillant), transpose
+-- sur la NOTE (canal -> gamme MGEN), place G/D selon le canal. Audio seul (pas de MIDI en double).
+wifi_corp_on  = false   -- sortie CORPUS des notes WiFi (K2 sur la page WIFI MIDI)
+wifi_corp_vol = 0.5     -- niveau des grains (K2 maintenu + E3 sur WIFI MIDI)
+wifi_k2_down = false ; wifi_k2_moved = false
+wc_syn_i = 1
+wc_sorted_l = {} ; wc_sorted_t = 0
+function wc_sorted()  -- corpus range par brillance (centroide), recalcule 1x/s (le corpus change en jouant)
+  local now = util.time()
+  if now - wc_sorted_t > 1 then
+    wc_sorted_t = now
+    local l = {}
+    for _, g in pairs(corpus) do if g and g.slot then l[#l + 1] = g end end
+    table.sort(l, function(a, b) return (a.centroid or 0) < (b.centroid or 0) end)
+    wc_sorted_l = l
+  end
+  return wc_sorted_l
+end
+-- joue une NOTE avec un grain du corpus : p (0..1) = place dans le rangement sombre -> brillant,
+-- transpose sur la note, pan (nil = SPAT/centre), vol 0..1. Partage par WIFI et METABO.
+function corpus_note(note, vel, p, pan, vol)
+  if count < MIN_CORPUS then return end
+  local l = wc_sorted() ; local n = #l
+  if n == 0 then return end
+  local i = util.clamp(math.floor(util.clamp(p or 0.5, 0, 1) * (n - 1) + 0.5 + (math.random() - 0.5) * 2), 0, n - 1) + 1
+  local g = l[i]
+  local tf   = 440 * 2 ^ ((note - 69) / 12)
+  local rate = ((g.freq or 0) > 30) and util.clamp(tf / g.freq, 0.25, 4.0) or util.clamp(2 ^ ((note - 60) / 12), 0.25, 4.0)
+  local ev = { slot = g.slot, pos = g.pos, freq = tf, centroid = g.centroid or 0,
+               flatness = g.flatness or 0, rms = g.rms or 0.1, duration = math.min(0.6, g.duration or 0.2) }
+  local _sv, _si, _tr = PLY_V, ply_idx, play_tr
+  PLY_V = clone_syn_v ; ply_idx = wc_syn_i ; play_tr = 0.3     -- pool dedie 4 voix (comme CLONE), peu de slice/reverse
+  pcall(play_event, ev, rate, 8, pan, util.clamp((vol or 0.5) * (vel or 100) / 127, 0.02, 1.0), true)
+  wc_syn_i = ply_idx ; PLY_V = _sv ; ply_idx = _si ; play_tr = _tr
+end
+function wifi_corp_note(note, vel, net)   -- note WiFi : SIGNAL -> grain (fort = sombre/plein), CANAL -> pan
+  if not wifi_corp_on then return end
+  local sig = ((net and net.sig) or 50) / 100
+  local ch  = (net and net.chan) or 6
+  local pan = (ch <= 14) and util.clamp((ch - 7) / 6, -1, 1) or (((ch % 2) == 0) and -0.6 or 0.6)   -- 2.4 GHz : canal 1..13 = G..D ; 5 GHz : alterne
+  corpus_note(note, vel, 1 - sig, pan, wifi_corp_vol)
+end
+-- METABO -> CORPUS : chaque note de METABO joue AUSSI un grain (en plus du MIDI, page METABO ROUTE K2)
+meta_corp_on  = false
+meta_corp_vol = 0.5
+meta_k2_down = false ; meta_k2_moved = false
+function meta_corp_note(note, vel)   -- REGISTRE -> grain : grave = sombre, aigu = brillant ; pan = SPAT
+  if not meta_corp_on then return end
+  corpus_note(note, vel, (note - 36) / 48, nil, meta_corp_vol)
 end
 
 -- ===== LORA : sonification de l'activite radio (via pont OSC) =====
@@ -3963,7 +4118,7 @@ NAV_CATS = {
   { n = "PERU",   pg = {39,40,47,60},    arm = 11 },   -- 60 = PERU ROUTE
   { n = "WIFI",   pg = {36,35},          arm = 9  },
   { n = "CC",     pg = {37,45},          arm = 10 },
-  { n = "SAMT",   pg = {41,43,44},       arm = 12 },
+  { n = "SAMT",   pg = {41,43,44,68},    arm = 12 },   -- 68 = HAPTIC STREAM (gain/seuil du flux audio -> membranes)
   { n = "EFX",    pg = {55,56,57},       arm = nil },   -- 55 reverb ; 56 glitch ; 57 delai (echo de grains)
   -- ROUTE (hub central page 59) retire du menu : le routing est deja dans chaque sous-menu.
   { n = "MIX",    pg = {64},             arm = nil },   -- 64 = volume par organe (egaliser les niveaux)
@@ -4149,6 +4304,7 @@ function state_save()
       mind_on=mind.on, style_on=style.on, wifi_on=wifi.on, creature_auto=creature_auto,
       creature_xp=creature_xp, creature_level=creature_level,
       wifi_midi_on=wifi_midi_on, wifi_midi_dev=wifi_midi_dev, wifi_midi_ch=wifi_midi_ch, wifi_midi_cc=wifi_midi_cc, wifi_links=wifi_links,
+      wifi_corp_on=wifi_corp_on, wifi_corp_vol=wifi_corp_vol, meta_corp_on=meta_corp_on, meta_corp_vol=meta_corp_vol,
       cc_master=cc_on, cc_dev=cc_dev, cc_ch=cc_ch, cc_src=cc_src, cc_lon=cc_lon, cc_num=cc_num, cc_tmd=cc_tmd,
       samt=samt, samt_thr=samt_thr, samt_mind_on=samt_mind_on, peru_spawn=peru_spawn, peru_trig_lock=peru_trig_lock, peru_grav=peru_grav, peru_rmode=peru_rmode, peru_sel=peru_sel,
       tbank=tb_save_tbl(), tb_on=tb_on, tb_thr=tb_thr,
@@ -4159,11 +4315,12 @@ function state_save()
       mgen_len=mlen, mgen_div=mdiv,
       frag_on=frag_on, frag_char=frag_char, frag_amt=frag_amt, frag_rand=frag_rand, frag_inv=frag_inv, frag_slices_idx=frag_slices_idx,
       rep_on=rep_on, rep_char=rep_char, rep_div_idx=rep_div_idx, rep_rand=rep_rand,
-      clone_len=clone_len, clone_sens=clone_sens, clone_gap=clone_gap, clone_inject=clone_inject,
+      clone_len=clone_len, clone_sens=clone_sens, clone_gap=clone_gap, clone_inject=clone_inject, clone_tr=clone_tr, a2c_adapt=a2c_adapt,
       efx_rev_on=efx_rev_on, efx_amt=efx_amt, efx_time=efx_time,
       efx_glitch_on=efx_glitch_on, efx_glitch_amt=efx_glitch_amt, efx_glitch_mode=efx_glitch_mode,
       efx_delay_on=efx_delay_on, efx_delay_time=efx_delay_time, efx_delay_fb=efx_delay_fb,
       grain_fade=grain_fade, corpus_long_mode=corpus_long_mode, organ_vol=organ_vol,
+      hstream_gain=hstream_gain, hstream_gate=hstream_gate,
       midi_route=midi_route, midi_ch=midi_ch, midi_ch_audio=midi_ch_audio, audio_midi_on=audio_midi_on,
       audio_midi_poly=audio_midi_poly, am_clean=am_clean, am_poly_max=am_poly_max, am_poly_base=am_poly_base,
       niaka_on=niaka_on, niaka_ch=niaka_ch,
@@ -4215,6 +4372,8 @@ function state_load()
     wifi_midi_on=g(st.wifi_midi_on,wifi_midi_on) ; wifi_midi_dev=g(st.wifi_midi_dev,wifi_midi_dev)
     wifi_midi_ch=g(st.wifi_midi_ch,wifi_midi_ch) ; wifi_midi_cc=g(st.wifi_midi_cc,wifi_midi_cc)
     if type(st.wifi_links)=="table" then wifi_links=st.wifi_links end
+    wifi_corp_on=g(st.wifi_corp_on,wifi_corp_on) ; wifi_corp_vol=g(st.wifi_corp_vol,wifi_corp_vol)
+    meta_corp_on=g(st.meta_corp_on,meta_corp_on) ; meta_corp_vol=g(st.meta_corp_vol,meta_corp_vol)
     if st.cc_master ~= nil then cc_on = st.cc_master end
     cc_dev=g(st.cc_dev,cc_dev) ; cc_ch=g(st.cc_ch,cc_ch)
     if type(st.cc_src)=="table" then for i=1,16 do if st.cc_src[i] then cc_lanes[i].src=st.cc_src[i] end end end
@@ -4273,6 +4432,8 @@ function state_load()
     if st.clone_sens then clone_sens = util.clamp(st.clone_sens, 0.0, 1.0) end
     if st.clone_gap then clone_gap = util.clamp(st.clone_gap, 0.3, 4.0) end
     if st.clone_inject ~= nil then clone_inject = st.clone_inject end
+    if st.clone_tr then clone_tr = util.clamp(st.clone_tr, 0.0, 1.0) end
+    if st.a2c_adapt then a2c_adapt = util.clamp(st.a2c_adapt, 0.0, 1.0) end
     if st.efx_rev_on ~= nil then efx_rev_on = st.efx_rev_on end
     if st.efx_amt then efx_amt = util.clamp(st.efx_amt, 0, 1) end
     if st.efx_time then efx_time = util.clamp(st.efx_time, 0, 1) end
@@ -4284,6 +4445,8 @@ function state_load()
     if st.efx_delay_fb then efx_delay_fb = util.clamp(st.efx_delay_fb, 0, 1) end
     if st.grain_fade then grain_fade = util.clamp(st.grain_fade, 0.002, 0.120) end
     if st.corpus_long_mode ~= nil then corpus_long_mode = st.corpus_long_mode end
+    if st.hstream_gain then hstream_gain = util.clamp(st.hstream_gain, 0, 3) end
+    if st.hstream_gate then hstream_gate = util.clamp(st.hstream_gate, 0, 0.08) end
     if type(st.organ_vol)=="table" then for i=1,8 do if st.organ_vol[i] then organ_vol[i]=util.clamp(st.organ_vol[i],0,2.0) end end end
     if st.audio_midi_poly~=nil then audio_midi_poly=st.audio_midi_poly end
     am_clean=g(st.am_clean,am_clean) ; am_poly_max=g(st.am_poly_max,am_poly_max) ; am_poly_base=g(st.am_poly_base,am_poly_base)
@@ -4362,6 +4525,53 @@ function init()
   -- LORA : reception des messages depuis le pont OSC externe (port OSC du norns : 10111)
   osc.event = function(path, args, from)
     if crew and crew.handle_osc(path, args, from) then return end   -- CREW : ensemble reseau (prioritaire)
+    if type(path) == "string" and path:sub(1, 8) == "/haptic/" then   -- HAPTIC : reglages a chaud
+      local k = path:sub(9)
+      if k == "on" then HAPTIC.on = (tonumber(args[1]) or 0) > 0
+      elseif k == "host" and args[1] then HAPTIC.host = tostring(args[1])
+      elseif k == "port" and tonumber(args[1]) then HAPTIC.port = math.floor(tonumber(args[1])) end
+      return
+    end
+    -- POTO SYNTH : OrcaGlyph (ou tout seq OSC) joue le corpus de 48 grains comme un synthe virtuel.
+    --   /poto/grain <slot 0-47> <note MIDI 0-127> <vel 0-127> <len x0.1s : 0 = duree native du grain>
+    --   joue le grain transpose a la hauteur demandee (independant de l'impro : marche meme IMPRO off).
+    if type(path) == "string" and path:sub(1, 6) == "/poto/" then
+      local sub = path:sub(7)
+      if sub == "grain" then
+        local slot = math.floor(tonumber(args[1]) or 0)
+        local note = tonumber(args[2]) or 60
+        local vel  = tonumber(args[3]) or 100
+        local lenq = tonumber(args[4]) or 0
+        local gi = (slot % CORPUS_SLOTS) + 1          -- slot OSC 0-based -> corpus 1-based
+        local g  = corpus[gi]
+        if not g then                                 -- slot vide : prend le grain rempli le plus proche
+          for d = 1, CORPUS_SLOTS - 1 do
+            g = corpus[((gi - 1 + d) % CORPUS_SLOTS) + 1] or corpus[((gi - 1 - d) % CORPUS_SLOTS) + 1]
+            if g then break end
+          end
+        end
+        if g then
+          local tf   = 440 * 2 ^ ((note - 69) / 12)
+          local rate = (g.freq and g.freq > 30) and util.clamp(tf / g.freq, 0.25, 4.0) or 1.0
+          local amp  = util.clamp(vel / 127, 0.05, 1.0)
+          local dur  = (lenq > 0) and math.min(MAX_DUR, lenq / 10) or (g.duration or 0.2)
+          local ev   = { slot = g.slot, rms = g.rms or 0.1, duration = dur,
+                         freq = g.freq or 0, centroid = g.centroid or 0, flatness = g.flatness or 0 }
+          poto_ext_t = util.time()                    -- marque qu'un synth externe joue (pour l'affichage/coexistence)
+          -- POLYPHONIE : on bascule play_event sur le pool de voix DEDIE (round-robin 4 voix) le temps du declenchement,
+          -- puis on restaure le pool de l'agent. play_event ne rend pas la main avec >1 voix -> bascule atomique.
+          clock.run(function()
+            local _sv, _si = PLY_V, ply_idx
+            PLY_V = poto_syn_v ; ply_idx = poto_syn_i
+            pcall(play_event, ev, rate, 1, nil, amp)
+            poto_syn_i = ply_idx ; PLY_V = _sv ; ply_idx = _si
+          end)
+        end
+      elseif sub == "stop" then
+        for _, v in ipairs(PLY_V) do pcall(softcut.level, v, 0) end
+      end
+      return
+    end
     if path == "/teammate/subscribe" then   -- l'app numero-vision s'abonne : on retient son IP
       if from then
         vision_ip = from[1] ; vision_seen_t = util.time()
@@ -4458,7 +4668,12 @@ function init()
       niak = function(cmd)                            -- commande NIAKABY locale
         if niakaby and niakaby.crew_cmd then pcall(niakaby.crew_cmd, cmd) end
       end,
+      gsync = function(key, val)                      -- applique une synchro d'ensemble recue (irama/gamme/unisson/burst/regen)
+        if niakaby and niakaby.gam_sync_set then pcall(niakaby.gam_sync_set, key, val) end
+      end,
     })
+    -- un geste gamelan local (irama/gamme/unisson/burst) diffuse a TOUT l'equipage
+    if niakaby then niakaby.on_gam_change = function(key, val) if crew.on then crew.send_gsync(key, val) end end end
     if crew.link then crew.apply_link(true) end
     clock.run(function() while true do if crew.on then crew.hello() end ; clock.sleep(2.0) end end)
   end
@@ -4496,7 +4711,6 @@ function init()
       end
     end
   end)
-
   -- CREATURE : autonomie (reve quand idle + decisions quand monotone). Opt-in (AUTO).
   clock.run(function()
     while true do
@@ -4703,26 +4917,32 @@ function init()
   clock.run(function()
     local idx, prevnew, lastnote = 0, 0, nil
     while true do
-      if mclk_active and wifi.on and wifi_midi_on then   -- verrou pulses SEULEMENT si l'arpege WiFi joue (sinon spin inutile)
+      if mclk_active and wifi.on and (wifi_midi_on or wifi_corp_on) then   -- verrou pulses SEULEMENT si l'arpege WiFi joue (sinon spin inutile)
         local tgt = mclk_pulse_count + 12           -- 1/8 = 12 pulses
         while mclk_pulse_count < tgt and mclk_active do clock.sleep(0.004) end
       else
         clock.sync(1/2)                             -- interne / inactif : cale sur la grille (gratuit)
       end
       local out = midi_outs[wifi_midi_dev]
-      if wifi.on and wifi_midi_on and out and #wifi.nets > 0 then
-        if lastnote then out:note_off(lastnote, 0, wifi_midi_ch) ; lastnote = nil end
+      local mout = wifi_midi_on and out or nil       -- sortie MIDI (inchangee)
+      if wifi.on and (mout or wifi_corp_on) and #wifi.nets > 0 then   -- MIDI et/ou CORPUS : memes notes
+        if lastnote and mout then mout:note_off(lastnote, 0, wifi_midi_ch) end
+        lastnote = nil
         if (wifi.last_new_t or 0) > prevnew then    -- accent : nouveau reseau apparu
           prevnew = wifi.last_new_t
-          out:note_on(84, 110, wifi_midi_ch)
-          clock.run(function() clock.sleep(0.12) ; out:note_off(84, 0, wifi_midi_ch) end)
+          if mout then
+            mout:note_on(84, 110, wifi_midi_ch)
+            clock.run(function() clock.sleep(0.12) ; mout:note_off(84, 0, wifi_midi_ch) end)
+          end
+          local nn = wifi.nets[1] ; for _, x in ipairs(wifi.nets) do if x.ssid == wifi.last_new then nn = x end end
+          wifi_corp_note(84, 110, nn)                -- accent aussi dans le corpus
         end
         idx = (idx % #wifi.nets) + 1                 -- arpege un reseau a la fois
         local n    = wifi.nets[idx]
         local note = wifi.note_for(n)
         local vel  = math.max(1, math.min(127, math.floor((n.sig or 50) * 1.27)))
-        out:note_on(note, vel, wifi_midi_ch)
-        lastnote = note
+        if mout then mout:note_on(note, vel, wifi_midi_ch) ; lastnote = note end
+        wifi_corp_note(note, vel, n)                 -- CORPUS : la meme note joue un grain
       elseif lastnote and out then
         out:note_off(lastnote, 0, wifi_midi_ch) ; lastnote = nil
       end
@@ -4760,12 +4980,13 @@ function init()
             local off = (n.chan or 0) % 16                              -- canal -> decalage du motif
             if euclid(k, 16, (step + off) % 16 + 1) then
               local out = midi_outs[link.dev]
+              local note = wifi.note_for(n)
+              local vel  = math.max(1, math.min(127, math.floor((n.sig or 50) * 1.27)))
               if out then
-                local note = wifi.note_for(n)
-                local vel  = math.max(1, math.min(127, math.floor((n.sig or 50) * 1.27)))
                 out:note_on(note, vel, link.ch)
                 playing[#playing + 1] = { note = note, dev = link.dev, ch = link.ch }
               end
+              wifi_corp_note(note, vel, n)            -- CORPUS : la meme frappe joue un grain (si active)
             end
           end
         end
@@ -4777,6 +4998,7 @@ function init()
   metabolik.note_on  = function(note, vel)
     if niakaby.gam_tune_all and gam_tune_sc then note = gam_quant(note) end   -- TUNE ALL : METABO sur la gamme gamelan
     midi_note_on(6, note, vel)
+    meta_corp_note(note, vel)                       -- CORPUS : la meme note joue un grain (si active, page METABO ROUTE K2)
     niakaby.hear("metabo", note)                    -- memoire harmonique NIAKABY (si ecoute METABO)
     meta_freq = 440 * 2 ^ ((note - 69) / 12)        -- capture pour NIAKABY (source METABO)
     if vel / 127 > meta_energy then meta_energy = vel / 127 end
@@ -5202,6 +5424,8 @@ function enc(n, d)
       efx_glitch_amt = util.clamp(efx_glitch_amt + d * 0.05, 0, 1)        -- GLITCH : intensite
     elseif page == 57 then
       efx_delay_time = util.clamp(efx_delay_time + d * 0.05, 0, 1)        -- DELAI : temps
+    elseif page == 68 then
+      hstream_gain = util.clamp(hstream_gain + d * 0.05, 0.0, 3.0) ; hstream_muted = false ; hstream_send()   -- HAPTIC STREAM (E2) : gain
     elseif page == 26 then
       mgen_browse = util.clamp(mgen_browse + d, 0, #mgen_liked)
       if mgen_browse >= 1 and mgen_liked[mgen_browse] then mgen_load_combo(mgen_liked[mgen_browse]) end
@@ -5243,7 +5467,10 @@ function enc(n, d)
     if page == 28 then os8_mod_src = util.clamp(os8_mod_src + d, 1, #MOD_SRC_NAMES) end
     if page == 29 then poto_mod_src = util.clamp(poto_mod_src + d, 1, #MOD_SRC_NAMES) end
     if page == 43 then samt_note_cur = util.clamp(samt_note_cur + d, 1, SNOT_N) end   -- MONITOR : choisit le SNOT cible (E3)
-    if page == 35 then wifi_midi_ch = util.clamp(wifi_midi_ch + d, 1, 16) end
+    if page == 35 then
+      if wifi_k2_down then wifi_corp_vol = util.clamp(wifi_corp_vol + d * 0.05, 0, 1) ; wifi_k2_moved = true   -- K2 maintenu : volume corpus
+      else wifi_midi_ch = util.clamp(wifi_midi_ch + d, 1, 16) end
+    end
     if page == 37 then
       if cc_k1_down and cc_cursor >= 1 then
         local lane = cc_lanes[cc_cursor]
@@ -5322,11 +5549,19 @@ function enc(n, d)
     elseif page == 63 then
       niaka_metabo_bal = util.clamp(niaka_metabo_bal + d * 0.05, 0, 1)   -- META>NIAKA : dosage INPUT<->COMP
     elseif page == 49 then
-      p_monitor = util.clamp(p_monitor + d * 0.05, 0.0, 1.0)  -- CLONE (E3) : volume du MONITEUR (t'entendre)
-      pcall(function() audio.level_monitor(p_monitor) end)
+      if clone_k2_down then
+        clone_tr = util.clamp(clone_tr + d * 0.05, 0.0, 1.0) ; clone_k2_moved = true   -- K2 maintenu : dosage fidele<->transforme
+      else
+        p_monitor = util.clamp(p_monitor + d * 0.05, 0.0, 1.0)  -- CLONE (E3) : volume du MONITEUR (t'entendre)
+        pcall(function() audio.level_monitor(p_monitor) end)
+      end
     elseif page == 50 then
-      p_monitor = util.clamp(p_monitor + d * 0.05, 0.0, 1.0)  -- A2C (E3) : niveau d'ecoute de l'input
-      pcall(function() audio.level_monitor(p_monitor) end)
+      if a2c_k2_down then
+        a2c_adapt = util.clamp(a2c_adapt + d * 0.05, 0.0, 1.0) ; a2c_k2_moved = true   -- K2 maintenu : dosage timbre<->adapte
+      else
+        p_monitor = util.clamp(p_monitor + d * 0.05, 0.0, 1.0)  -- A2C (E3) : niveau d'ecoute de l'input
+        pcall(function() audio.level_monitor(p_monitor) end)
+      end
     elseif page == 61 then
       if d > 0 then corpus_long_mode = true elseif d < 0 then corpus_long_mode = false end  -- E3 : MODE GRAIN/LONG
     elseif page == 58 then
@@ -5346,10 +5581,13 @@ function enc(n, d)
       efx_glitch_mode = util.clamp(efx_glitch_mode + d, 1, #EFX_GL_NAMES)  -- GLITCH (E3) : stutter/repeat/both
     elseif page == 57 then
       efx_delay_fb = util.clamp(efx_delay_fb + d * 0.05, 0, 1)             -- DELAI (E3) : feedback
+    elseif page == 68 then
+      hstream_gate = util.clamp(hstream_gate + d * 0.001, 0.0, 0.08) ; hstream_send()   -- HAPTIC STREAM (E3) : seuil de silence
     elseif page == 18 then
       metabolik.enc(3, d)
     elseif page == 19 then
-      midi_ch[6][metabo_cur_dev] = util.clamp(midi_ch[6][metabo_cur_dev] + d, 1, 16)
+      if meta_k2_down then meta_corp_vol = util.clamp(meta_corp_vol + d * 0.05, 0, 1) ; meta_k2_moved = true   -- K2 maintenu : volume corpus
+      else midi_ch[6][metabo_cur_dev] = util.clamp(midi_ch[6][metabo_cur_dev] + d, 1, 16) end
     elseif page == 20 then
       metabolik.enc_play(3, d)
     elseif page == 21 then
@@ -5442,6 +5680,16 @@ function key(n, z)
     else peru_k2_down = false ; if not peru_k2_moved then peru_rmode = (peru_rmode % #peru_rmodes) + 1 end end
     redraw() ; return
   end
+  if page == 19 and n == 2 then             -- METABO ROUTE : K2 tap = les notes METABO jouent AUSSI le corpus ; maintenu + E3 = volume corpus
+    if z == 1 then meta_k2_down = true ; meta_k2_moved = false
+    else meta_k2_down = false ; if not meta_k2_moved then meta_corp_on = not meta_corp_on end end
+    redraw() ; return
+  end
+  if page == 35 and n == 2 then             -- WIFI MIDI : K2 tap = les notes WiFi jouent AUSSI le corpus ; maintenu + E3 = volume corpus
+    if z == 1 then wifi_k2_down = true ; wifi_k2_moved = false
+    else wifi_k2_down = false ; if not wifi_k2_moved then wifi_corp_on = not wifi_corp_on end end
+    redraw() ; return
+  end
   if page == 37 and n == 1 then             -- CC : K1 tap = learn ; maintenu + E3 = mode CC/TRIG/GATE
     if z == 1 then cc_k1_down = true ; cc_k1_moved = false
     else cc_k1_down = false ; if not cc_k1_moved and cc_cursor >= 1 then cc_learn = not cc_learn end end
@@ -5486,6 +5734,16 @@ function key(n, z)
         if not audio_midi_poly then for pc=0,11 do if am_poly_notes[pc] then audio_midi_note_off(am_poly_notes[pc]) ; am_poly_notes[pc]=nil end end end
       end
     end
+    redraw() ; return
+  end
+  if page == 49 and n == 2 then             -- CLONE : K2 tap = INJECT ; maintenu + E3 = dosage fidele<->transforme
+    if z == 1 then clone_k2_down = true ; clone_k2_moved = false
+    else clone_k2_down = false ; if not clone_k2_moved then clone_inject = not clone_inject end end
+    redraw() ; return
+  end
+  if page == 50 and n == 2 then             -- A2C : K2 tap = re-apprend ton registre ; maintenu + E3 = dosage timbre<->adapte
+    if z == 1 then a2c_k2_down = true ; a2c_k2_moved = false
+    else a2c_k2_down = false ; if not a2c_k2_moved then a2c_fmin = 0 ; a2c_fmax = 0 end end
     redraw() ; return
   end
   if z == 0 then return end
@@ -5535,13 +5793,16 @@ function key(n, z)
     if n == 3 then
       clone_on = not clone_on                          -- K3 : on/off
       clone_cap = {} ; clone_base = 0 ; clone_last_t = 0 ; clone_gen = clone_gen + 1   -- coupe un echo en cours
-    elseif n == 2 then
-      clone_inject = not clone_inject                  -- K2 : injecter les motifs CLONE dans l'IMPRO
     end
-    redraw() ; return
+    redraw() ; return                                  -- K2 (INJECT / dosage) gere plus haut
   end
   if page == 50 then                                   -- A2C (audio -> corpus) en LIVE
     if n == 3 then a2c_on = not a2c_on ; a2c_base = 0 ; a2c_last_t = 0 end   -- K3 : on/off
+    redraw() ; return
+  end
+  if page == 68 then                                   -- HAPTIC STREAM (flux audio -> membranes)
+    if n == 2 then hstream_muted = not hstream_muted ; hstream_send()   -- K2 : mute
+    elseif n == 3 then hstream_send() end                               -- K3 : renvoie gain+seuil au stream (resync)
     redraw() ; return
   end
   if page == 61 then                                   -- LONG CAPTURE
@@ -5888,11 +6149,16 @@ end
 ---------------------------------------------------------------------
 -- rendu propre et unifie du routing MIDI d'une source (stream) : 4 devices par NOM,
 -- [X]/[ ] + canal, curseur = route_cur_dev. Partage par IMPRO/POtO/8OS/MGEN/PERU...
-function draw_route_page(st, label, curdev)
+function draw_route_page(st, label, curdev, corp)   -- corp (optionnel) : { on, vol, hold } = sortie CORPUS en plus du MIDI
   curdev = curdev or route_cur_dev
   screen.clear() ; screen.font_size(8)
   screen.level(15) ; screen.move(0, 8) ; screen.text((label or "?") .. " ROUTE")
-  screen.level(6)  ; screen.move(126, 8) ; screen.text_right("MIDI OUT")
+  if corp then
+    screen.level(corp.on and 15 or 3) ; screen.move(126, 8)
+    screen.text_right((corp.on and "+CORPUS " or "corpus ") .. math.floor((corp.vol or 0) * 100 + 0.5))
+  else
+    screen.level(6)  ; screen.move(126, 8) ; screen.text_right("MIDI OUT")
+  end
   screen.level(3)  ; screen.move(0, 11) ; screen.line(127, 11) ; screen.stroke()
   local ys = { 22, 32, 42, 52 }
   for d = 1, 4 do
@@ -5906,7 +6172,13 @@ function draw_route_page(st, label, curdev)
     screen.level(on and (sel and 15 or 10) or 3) ; screen.move(110, ys[d])
     screen.text("c" .. tostring((midi_ch[st] and midi_ch[st][d]) or 1))
   end
-  screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2 dev / E3 ch / K3 on")
+  if corp and corp.hold then
+    screen.level(15) ; screen.move(126, 63) ; screen.text_right("K2 tenu : E3 = vol corpus")
+  elseif corp then
+    screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2dev E3ch K3on K2corpus")
+  else
+    screen.level(4) ; screen.move(126, 63) ; screen.text_right("E2 dev / E3 ch / K3 on")
+  end
   screen.update()
 end
 
@@ -6120,7 +6392,7 @@ function redraw()
     draw_route_page(8, "PERU") ; return
   end
   if page == 19 then
-    draw_route_page(6, "METABO", metabo_cur_dev) ; return   -- style unifie
+    draw_route_page(6, "METABO", metabo_cur_dev, { on = meta_corp_on, vol = meta_corp_vol, hold = meta_k2_down }) ; return   -- style unifie (+ sortie CORPUS)
   end
   if page == BK_PAGE then                       -- SAMPLE BANK : gestion des jeux sur la SD
     screen.clear() ; screen.font_size(8)
@@ -6481,8 +6753,12 @@ function redraw()
     screen.clear() ; screen.font_size(8)
     screen.level(15) ; screen.move(2, 8) ; screen.text("A2C  audio>corpus")
     screen.level(a2c_on and 13 or 5) ; screen.move(126, 8) ; screen.text_right(a2c_on and "ON" or "off")
-    screen.level(4) ; screen.move(2, 22) ; screen.text("tu joues -> le grain du")
-    screen.level(4) ; screen.move(2, 31) ; screen.text("corpus le + proche (live)")
+    screen.level(4) ; screen.move(2, 20) ; screen.text("tu joues -> grain proche")
+    -- dosage FIDELE(timbre) <-> ADAPTE(ton registre)  (maintiens K2 + tourne E3)
+    screen.level(a2c_k2_down and 15 or 6) ; screen.move(2, 32) ; screen.text("TIMB")
+    screen.level(4)  ; screen.rect(28, 30, 68, 2) ; screen.stroke()
+    screen.level(a2c_k2_down and 15 or 11) ; screen.rect(28, 30, 68 * (a2c_adapt or 0), 2) ; screen.fill()
+    screen.level(a2c_k2_down and 15 or 6) ; screen.move(126, 32) ; screen.text_right("ADAPT")
     screen.level(4)  ; screen.move(2, 44) ; screen.text("E2 SENSIB")
     screen.level(15) ; screen.move(90, 44) ; screen.text_right(string.format("%d%%", math.floor(clone_sens * 100)))
     screen.level(4)  ; screen.rect(2, 47, 100, 2) ; screen.stroke()
@@ -6495,6 +6771,24 @@ function redraw()
     else
       screen.level(8)  ; screen.move(2, 64) ; screen.text(string.format("corpus %d  grain %d  K3 on", count, a2c_last_slot))
     end
+    screen.update() ; return
+  end
+  if page == 68 then                                   -- HAPTIC STREAM : flux audio du corpus -> membranes As-Simt
+    screen.clear() ; screen.font_size(8)
+    screen.level(15) ; screen.move(2, 8) ; screen.text("HAPTIC STREAM")
+    screen.level(hstream_muted and 13 or 5) ; screen.move(126, 8) ; screen.text_right(hstream_muted and "MUTE" or "live")
+    screen.level(4)  ; screen.move(2, 19) ; screen.text("corpus -> membranes As-Simt")
+    -- gain (E2)
+    screen.level(4)  ; screen.move(2, 32) ; screen.text("E2 GAIN")
+    screen.level(15) ; screen.move(102, 32) ; screen.text_right(string.format("%.2f", hstream_gain))
+    screen.level(4)  ; screen.rect(2, 35, 100, 2) ; screen.stroke()
+    screen.level(hstream_muted and 4 or 12) ; screen.rect(2, 35, 100 * util.clamp(hstream_gain / 3, 0, 1), 2) ; screen.fill()
+    -- seuil de silence (E3)
+    screen.level(4)  ; screen.move(2, 48) ; screen.text("E3 SEUIL silence")
+    screen.level(15) ; screen.move(102, 48) ; screen.text_right(string.format("%.3f", hstream_gate))
+    screen.level(4)  ; screen.rect(2, 51, 100, 2) ; screen.stroke()
+    screen.level(12) ; screen.rect(2, 51, 100 * util.clamp(hstream_gate / 0.08, 0, 1), 2) ; screen.fill()
+    screen.level(4)  ; screen.move(2, 63) ; screen.text("K2 mute   K3 sync")
     screen.update() ; return
   end
   if page == 61 then                                   -- LONG CAPTURE : 1 long REC -> FRAG 48 grains
@@ -6536,6 +6830,11 @@ function redraw()
     -- moniteur (E3) : t'entendre pendant que tu clones
     screen.level(4)  ; screen.move(2, 34) ; screen.text("E3 MONITEUR")
     screen.level(15) ; screen.move(90, 34) ; screen.text_right(string.format("%d%%", math.floor(p_monitor * 100)))
+    -- dosage FIDELE<->TRANSFORME (maintiens K2 + tourne E3)
+    screen.level(clone_k2_down and 15 or 6) ; screen.move(2, 42) ; screen.text("FID")
+    screen.level(4)  ; screen.rect(24, 40, 76, 2) ; screen.stroke()
+    screen.level(clone_k2_down and 15 or 11) ; screen.rect(24, 40, 76 * (clone_tr or 1.0), 2) ; screen.fill()
+    screen.level(clone_k2_down and 15 or 6) ; screen.move(126, 42) ; screen.text_right("TRF")
     -- compteur d'attaques EN DIRECT : tu vois si ca accroche ton jeu
     screen.level(clone_on and 15 or 4) ; screen.move(2, 48)
     screen.text(string.format("attaques captees: %d", #clone_cap))
@@ -6544,7 +6843,7 @@ function redraw()
     else
       screen.level(8)  ; screen.move(2, 58) ; screen.text(string.format("corpus %d  motifs %d", count, #clone_motifs))
     end
-    screen.level(clone_inject and 15 or 4) ; screen.move(2, 64) ; screen.text("K2 INJECT " .. (clone_inject and "ON" or "off"))
+    screen.level(clone_inject and 15 or 4) ; screen.move(2, 64) ; screen.text("K2tap INJ " .. (clone_inject and "ON" or "off"))
     screen.level(4) ; screen.move(126, 64) ; screen.text_right("K3 on/off")
     screen.update() ; return
   end
@@ -6757,7 +7056,10 @@ function redraw()
     screen.level(4)  ; screen.move(2, 32) ; screen.text("E3 canal")
     screen.level(15) ; screen.move(74, 32) ; screen.text("ch " .. wifi_midi_ch)
     screen.level(6)  ; screen.move(2, 44) ; screen.text("reseaux -> notes (" .. (wifi.count or 0) .. ")")
-    screen.level(4)  ; screen.move(2, 63) ; screen.text("K3 on/off")
+    screen.level(4)  ; screen.move(2, 54) ; screen.text("+ corpus")
+    screen.level(wifi_corp_on and 15 or 3) ; screen.move(74, 54) ; screen.text(wifi_corp_on and "ON" or "off")
+    screen.level(wifi_k2_down and 15 or 6) ; screen.move(126, 54) ; screen.text_right("vol " .. math.floor(wifi_corp_vol * 100 + 0.5))
+    screen.level(4)  ; screen.move(2, 63) ; screen.text("K2 corpus  K3 midi")
     screen.update() ; return
   end
   if page == 36 then

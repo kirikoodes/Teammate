@@ -29,9 +29,83 @@ M.energy_long = 0   -- enveloppe tres lente (~30 s) de ton energie : "as-tu char
 M.arc       = 0     -- ARC MACRO 0..1 : dramaturgie autonome sur des minutes
 M.arc_phase = "CALM"-- CALM / BUILD / PEAK / RELEASE
 M.drive     = 0     -- intensite globale pour le comportement (tension immediate + arc)
+M.pattern   = 0     -- MOTIF RECONNU 0..1 : ce qu'il entend revient (boucle, riff, phrase repetee)
+M.pat_period= 0     -- periode du motif reconnu (s)
 
 local spk     = false
 local onset_t = {}  -- horodatages recents (pour la densite)
+local last_midi, last_on_t = nil, 0   -- changement de note = attaque (un synthe qui enchaine sans silence)
+
+-- ===== RECONNAISSANCE DE MOTIFS =====
+-- 12 s de memoire a 15 Hz : hauteur (octaves), centroide (kHz), niveau, attaque.
+-- Toutes les 0,4 s, les 2,4 dernieres secondes sont comparees a ce qui a ete entendu 0,3 a 6 s plus tot
+-- (auto-similarite / matrice de recurrence : Foote 2000). Un motif qui revient, meme fait de notes
+-- differentes, donne une distance faible -> motif reconnu (Huron 2006 : l'attente comblee = plaisir).
+local PAT_HZ, PAT_N, PAT_W, PAT_MAXLAG = 15, 180, 36, 90
+local pb, pres = {}, {}
+for i = 1, PAT_N * 4 do pb[i] = 0 end
+for i = 1, PAT_N do pres[i] = 0 end
+local pn, pacc, pat_at, p_lf, p_lv = 0, 0, 0, 7, 0
+local FLOOR = { 0.08, 0.12, 0.03, 0.03 }
+local pat_stab = 0
+
+local function pat_push(lf, c, lv, present)
+  local k = pn % PAT_N
+  pb[k * 4 + 1] = lf ; pb[k * 4 + 2] = c ; pb[k * 4 + 3] = lv ; pb[k * 4 + 4] = math.max(0, lv - p_lv) * 4
+  pres[k + 1] = present and 1 or 0
+  p_lv = lv ; pn = pn + 1
+end
+
+local function pat_eval()
+  local L = math.min(PAT_N, pn)
+  if L < PAT_W + 10 then return end
+  local base = pn - L
+  local function idx(i) return (base + i) % PAT_N end            -- i = 0 : le plus ancien
+  -- present assez recemment ?
+  local recent = 0
+  for i = L - PAT_W, L - 1 do recent = recent + pres[idx(i) + 1] end
+  if recent < PAT_W * 0.6 then M.pattern = M.pattern * 0.8 ; return end
+  -- echelle de chaque dimension = son ecart-type (une dimension constante ne compte pas)
+  local mu, sd, w = { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, {}
+  for i = 0, L - 1 do local o = idx(i) * 4 ; for d = 1, 4 do mu[d] = mu[d] + pb[o + d] / L end end
+  for i = 0, L - 1 do local o = idx(i) * 4 ; for d = 1, 4 do sd[d] = sd[d] + (pb[o + d] - mu[d]) ^ 2 / L end end
+  for d = 1, 4 do w[d] = 1 / math.max(FLOOR[d], math.sqrt(sd[d])) end
+  local dist, best, mean, cnt = {}, math.huge, 0, 0
+  for lag = 5, PAT_MAXLAG do
+    if lag + PAT_W > L then break end
+    local s = 0
+    for i = L - PAT_W, L - 1 do
+      local a, b = idx(i) * 4, idx(i - lag) * 4
+      for d = 1, 4 do local e = (pb[a + d] - pb[b + d]) * w[d] ; s = s + math.min(4, e * e) end
+    end
+    dist[lag] = s / (PAT_W * 4)
+    if dist[lag] < best then best = dist[lag] end
+    mean = mean + dist[lag] ; cnt = cnt + 1
+  end
+  if cnt == 0 then return end
+  mean = mean / cnt
+  -- on ne cherche la periode qu'APRES la decorrelation : une note tenue ressemble a elle-meme 0,3 s plus tard,
+  -- ce n'est pas un motif (principe de la detection de periode : premier creux apres la montee)
+  local L0 = nil
+  for lag = 5, PAT_MAXLAG do if dist[lag] and dist[lag] >= mean then L0 = lag ; break end end
+  if not L0 then M.pattern = M.pattern * 0.8 ; return end            -- son qui ne change pas : pas un motif
+  best = math.huge
+  for lag = L0, PAT_MAXLAG do if dist[lag] and dist[lag] < best then best = dist[lag] end end
+  if best == math.huge then M.pattern = M.pattern * 0.8 ; return end
+  local bestL = L0
+  for lag = L0, PAT_MAXLAG do                                       -- la periode, pas un multiple
+    if dist[lag] and dist[lag] <= best * 1.15 + 0.02 then bestL = lag ; break end
+  end
+  local contrast = mean > 0 and (1 - best / mean) or 0
+  local absolute = math.max(0, math.min(1, (0.9 - best) / 0.7))
+  local target = absolute * math.min(1, math.max(0, (contrast - 0.25) * 2.5))   -- nettement mieux que les autres decalages
+  -- un vrai motif revient toujours avec la MEME periode ; une coincidence change de periode a chaque fois
+  local same = (M.pat_period > 0 and math.abs(bestL / PAT_HZ - M.pat_period) <= 0.2) and 1 or 0
+  pat_stab = pat_stab + (same - pat_stab) * 0.35
+  target = target * math.max(0, math.min(1, (pat_stab - 0.35) / 0.4))
+  M.pattern = M.pattern + (math.min(1, target) - M.pattern) * 0.45
+  M.pat_period = bestL / PAT_HZ
+end
 local arc_target = 0
 local arc_next_t = 0  -- prochaine decision de l'arc (horloge)
 
@@ -57,8 +131,25 @@ function M.update(rms, freq, centroid, flatness, gate, dt, now)
 
   -- densite : fronts montants de jeu sur une fenetre de 2 s
   local speaking = (gate or 0) > 0.5 or M.energy > 0.08
-  if speaking and not spk then onset_t[#onset_t + 1] = now end
+  if speaking and not spk then onset_t[#onset_t + 1] = now ; last_on_t = now end
+  -- un synthe qui enchaine les notes sans silence : chaque changement de note (> ~1 demi-ton) est une attaque
+  if speaking and freq and freq > 30 then
+    local midi = 69 + 12 * math.log(freq / 440) / math.log(2)
+    if last_midi and math.abs(midi - last_midi) > 0.8 and (now - last_on_t) > 0.08 then
+      onset_t[#onset_t + 1] = now ; last_on_t = now
+    end
+    last_midi = midi
+  elseif not speaking then last_midi = nil end
   spk = speaking
+  -- memoire des motifs (15 Hz)
+  if freq and freq > 30 then p_lf = math.log(freq) / math.log(2) end
+  pacc = pacc + dt
+  while pacc >= 1 / PAT_HZ do
+    pacc = pacc - 1 / PAT_HZ
+    pat_push(p_lf, (centroid or 0) / 1000, lvl, speaking)
+  end
+  pat_at = pat_at + dt
+  if pat_at >= 0.4 then pat_at = 0 ; pat_eval() end
   while onset_t[1] and (now - onset_t[1]) > 2.0 do table.remove(onset_t, 1) end
   M.density = clampU(#onset_t / 8)
 
@@ -75,7 +166,7 @@ function M.update(rms, freq, centroid, flatness, gate, dt, now)
   end
 
   -- tension : pousse avec densite + montee + brillance ; redescend lentement
-  local push = clampU(M.density * 0.5 + math.max(0, M.build) * 0.3 + M.bright * 0.2)
+  local push = clampU(M.density * 0.5 + math.max(0, M.build) * 0.3 + M.bright * 0.2) * (1 - 0.5 * M.pattern)   -- motif reconnu : on se detend
   M.tension = M.tension + (push - M.tension) * (push > M.tension and 0.05 or 0.012)
 
   -- humeur lisible (resume de l'intention d'ecoute)
@@ -144,6 +235,7 @@ function M.redraw()
   bar(43, "arc",     M.arc)
   screen.level(4)  ; screen.move(2, 54)  ; screen.text("phrase")
   screen.level(10) ; screen.move(46, 54) ; screen.text(M.phrase .. string.format("  %.1fs", M.phrase_len))
+  if M.pattern > 0.35 then screen.level(15) ; screen.move(126, 54) ; screen.text_right(string.format("MOTIF %.1fs", M.pat_period)) end
   screen.level(M.on and 12 or 3) ; screen.move(2, 63)
   screen.text(M.on and "K3 SUIT" or "K3 suit")
   screen.level(M.on and 12 or 6) ; screen.move(126, 63) ; screen.text_right(M.arc_phase)
