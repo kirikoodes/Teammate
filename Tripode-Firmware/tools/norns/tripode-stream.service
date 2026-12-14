@@ -1,0 +1,21 @@
+[Unit]
+Description=Tripode As-Simt stream (corpus TEAMMATE -> membranes haptiques)
+After=multi-user.target
+
+[Service]
+Type=simple
+User=we
+Environment=HOME=/home/we
+# droits temps-reel : permettent a JACK de passer le thread du callback de capture
+# en temps-reel (PAS de chrt sur tout le processus : ca bloquait le verrou Python)
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+Nice=-10
+# --ip 255.255.255.255 = diffusion sur N'IMPORTE QUEL reseau (box, partage iPhone...) :
+# ne plus mettre une adresse de diffusion de sous-reseau (192.168.1.255) qui casse si le reseau change
+ExecStart=/bin/sh -c 'exec /usr/bin/python3 -u /home/we/dust/code/tripode/tripode_stream_norns.py --ip 255.255.255.255 --gain 5.0 --gate 0.0003 > /home/we/dust/code/tripode/stream.log 2>&1'
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

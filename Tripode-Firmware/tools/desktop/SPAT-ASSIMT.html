@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>SPAT السمت</title>
+<link rel="icon" href="spat.ico">
+<style>
+  :root { --amb: #ffb545; --dim: #7a7a7a; --cy: #72dec2; --bg: #000; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--amb);
+    font: 12px/1.4 "Consolas", "Courier New", monospace; }
+  body { display: grid; grid-template-columns: 1fr 240px; height: 100vh; }
+  #main { position: relative; border-right: 2px dashed #2a2a2a; }
+  iframe { width: 100%; height: 100%; border: 0; display: none; background: #000; }
+  #wait { position: absolute; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 10px; letter-spacing: .15em; }
+  #side { padding: 16px; display: flex; flex-direction: column; gap: 14px; background-image: radial-gradient(circle, #3a3a3a 0.8px, transparent 1.2px); background-size: 12px 16px; }
+  h1 { font-size: 13px; margin: 0; letter-spacing: .25em; }
+  .lbl { color: #000; background: var(--cy); align-self: flex-start; padding: 1px 6px; letter-spacing: .2em; }
+  #qr { background: #fff; padding: 10px; outline: 2px dashed var(--amb); outline-offset: 4px; width: 208px; height: 208px; display: none; }
+  #qr svg { width: 100%; height: 100%; display: block; }
+  #url { word-break: break-all; font-size: 13px; color: #fff; }
+  button { background: none; color: var(--amb); border: 1.5px dashed var(--dim); padding: 6px 8px;
+    font: inherit; letter-spacing: .1em; cursor: pointer; text-align: left; }
+  button:hover { background: var(--cy); color: #000; border: 1.5px solid var(--cy); }
+  .blink { animation: b 1s steps(2) infinite; } @keyframes b { 50% { opacity: 0 } }
+  #log { color: var(--dim); font-size: 11px; min-height: 2.8em; }
+  canvas.ttl, #sig, #lbl_i { display: block; }
+  .lbl { padding: 3px 6px !important; }
+</style>
+</head>
+<body>
+<div id="main">
+  <iframe id="ui" title="SPAT السمت"></iframe>
+  <div id="wait"><canvas class="ttl" data-big="1"></canvas><div id="status" class="blink">recherche du norns...</div></div>
+</div>
+<div id="side">
+  <canvas class="ttl"></canvas>
+  <canvas id="sig"></canvas>
+  <div class="lbl"><canvas id="lbl_i"></canvas></div>
+  <div>Scanne avec l'appareil photo de l'iPhone (meme Wi-Fi que le norns) :</div>
+  <div id="qr"></div>
+  <div id="url">--</div>
+  <button id="copy">COPIER LE LIEN</button>
+  <button id="rescan">RECHERCHER LE NORNS</button>
+  <div id="log"></div>
+</div>
+<script>
+// ---------- QR code (octets, correction L, versions 1..5), sans bibliotheque ----------
+function qrSvg(text) {
+  const bytes = Array.from(new TextEncoder().encode(text));
+  const DATA = [0, 19, 34, 55, 80, 108], ECC = [0, 7, 10, 15, 20, 26];
+  let ver = 1; while (ver <= 5 && 4 + 8 + 8 * bytes.length > DATA[ver] * 8) ver++;
+  if (ver > 5) throw new Error('lien trop long');
+  const size = 17 + 4 * ver, cap = DATA[ver];
+  // flux de bits
+  const bits = []; const put = (v, n) => { for (let i = n - 1; i >= 0; i--) bits.push((v >>> i) & 1); };
+  put(4, 4); put(bytes.length, 8); bytes.forEach(b => put(b, 8));
+  put(0, Math.min(4, cap * 8 - bits.length)); while (bits.length % 8) bits.push(0);
+  const data = []; for (let i = 0; i < bits.length; i += 8) { let v = 0; for (let j = 0; j < 8; j++) v = (v << 1) | bits[i + j]; data.push(v); }
+  for (let p = 0xEC; data.length < cap; p ^= 0xEC ^ 0x11) data.push(p);
+  // Reed-Solomon
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11D); z ^= ((y >>> i) & 1) * x; } return z; };
+  const deg = ECC[ver]; const div = new Array(deg).fill(0); div[deg - 1] = 1; let root = 1;
+  for (let i = 0; i < deg; i++) { for (let j = 0; j < deg; j++) { div[j] = mul(div[j], root); if (j + 1 < deg) div[j] ^= div[j + 1]; } root = mul(root, 2); }
+  const rem = new Array(deg).fill(0);
+  for (const b of data) { const f = b ^ rem.shift(); rem.push(0); for (let i = 0; i < deg; i++) rem[i] ^= mul(div[i], f); }
+  const all = data.concat(rem);
+  // matrice
+  const M = [], F = []; for (let y = 0; y < size; y++) { M.push(new Array(size).fill(false)); F.push(new Array(size).fill(false)); }
+  const set = (x, y, v) => { M[y][x] = v; F[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]])
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+    }
+  if (ver >= 2) { const a = size - 7; for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(a + dx, a + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1); }
+  const mask = 0;
+  const fmt = () => {
+    const d = (1 << 3) | mask; let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412, g = i => ((b >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) set(8, i, g(i));
+    set(8, 7, g(6)); set(8, 8, g(7)); set(7, 8, g(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, g(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, g(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, g(i));
+    set(8, size - 8, true);
+  };
+  fmt();   // reserve les zones de format avant le placement des donnees
+  let k = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let v = 0; v < size; v++) for (let j = 0; j < 2; j++) {
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - v : v;
+      if (!F[y][x] && k < all.length * 8) { M[y][x] = ((all[k >>> 3] >>> (7 - (k & 7))) & 1) === 1; k++; }
+    }
+  }
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!F[y][x] && (x + y) % 2 === 0) M[y][x] = !M[y][x];
+  fmt();
+  let p = ''; for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (M[y][x]) p += `M${x + 4},${y + 4}h1v1h-1z`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 8} ${size + 8}" shape-rendering="crispEdges"><path d="${p}" fill="#000"/></svg>`;
+}
+
+// ---------- recherche du norns (l'IP change en DHCP) ----------
+const PORT = 8077;
+const $ = id => document.getElementById(id);
+function probe(host, ms) {
+  const c = new AbortController(); const t = setTimeout(() => c.abort(), ms);
+  return fetch(`http://${host}:${PORT}/`, { mode: 'no-cors', signal: c.signal, cache: 'no-store' })
+    .then(() => host).finally(() => clearTimeout(t));
+}
+async function firstOf(hosts, ms) {
+  return new Promise(res => {
+    let left = hosts.length; if (!left) return res(null);
+    hosts.forEach(h => probe(h, ms).then(res, () => { if (--left === 0) res(null); }));
+  });
+}
+async function find() {
+  $('status').textContent = 'recherche du norns...'; $('status').className = 'blink';
+  const last = localStorage.getItem('spat_norns');
+  const quick = [last, 'norns.local', '192.168.1.105'].filter(Boolean);
+  let h = await firstOf(quick, 2500);
+  const nets = ['192.168.1', '192.168.0', '172.20.10', '10.0.0'];
+  for (const n of nets) {
+    if (h) break;
+    $('log').textContent = 'scan ' + n + '.x';
+    const hs = []; for (let i = 1; i < 255; i++) hs.push(`${n}.${i}`);
+    for (let b = 0; b < hs.length && !h; b += 64) h = await firstOf(hs.slice(b, b + 64), 1500);
+  }
+  if (!h) { $('status').textContent = 'norns introuvable : allume-le / meme Wi-Fi, puis RECHERCHER'; $('status').className = ''; $('log').textContent = ''; return; }
+  localStorage.setItem('spat_norns', h);
+  const url = `http://${h}:${PORT}/`;
+  $('ui').src = url; $('ui').style.display = 'block'; $('wait').style.display = 'none';
+  $('url').textContent = url; $('log').textContent = 'norns : ' + h;
+  try { $('qr').innerHTML = qrSvg(url); $('qr').style.display = 'block'; } catch (e) { $('log').textContent = 'QR : ' + e.message; }
+}
+$('rescan').onclick = () => { localStorage.removeItem('spat_norns'); $('ui').style.display = 'none'; $('wait').style.display = 'flex'; find(); };
+$('copy').onclick = () => { const u = $('url').textContent; if (u !== '--') navigator.clipboard.writeText(u).then(() => $('log').textContent = 'lien copie'); };
+find();
+</script>
+<script>
+// ---------- DA PIGEONS : SPAT + السمت (le mot des tripodes) + signes As-Simt, tout en tirets ----------
+const FONT_SRC = {
+  A: '.###. #...# #...# ##### #...# #...# #...#',
+  B: '####. #...# #...# ####. #...# #...# ####.',
+  C: '.###. #...# #.... #.... #.... #...# .###.',
+  D: '####. #...# #...# #...# #...# #...# ####.',
+  E: '##### #.... #.... ####. #.... #.... #####',
+  F: '##### #.... #.... ####. #.... #.... #....',
+  G: '.###. #...# #.... #.### #...# #...# .####',
+  H: '#...# #...# #...# ##### #...# #...# #...#',
+  I: '.###. ..#.. ..#.. ..#.. ..#.. ..#.. .###.',
+  J: '..### ...#. ...#. ...#. ...#. #..#. .##..',
+  K: '#...# #..#. #.#.. ##... #.#.. #..#. #...#',
+  L: '#.... #.... #.... #.... #.... #.... #####',
+  M: '#...# ##.## #.#.# #.#.# #...# #...# #...#',
+  N: '#...# #...# ##..# #.#.# #..## #...# #...#',
+  O: '.###. #...# #...# #...# #...# #...# .###.',
+  P: '####. #...# #...# ####. #.... #.... #....',
+  Q: '.###. #...# #...# #...# #.#.# #..#. .##.#',
+  R: '####. #...# #...# ####. #.#.. #..#. #...#',
+  S: '.#### #.... #.... .###. ....# ....# ####.',
+  T: '##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..',
+  U: '#...# #...# #...# #...# #...# #...# .###.',
+  V: '#...# #...# #...# #...# #...# .#.#. ..#..',
+  W: '#...# #...# #...# #.#.# #.#.# #.#.# .#.#.',
+  X: '#...# #...# .#.#. ..#.. .#.#. #...# #...#',
+  Y: '#...# #...# .#.#. ..#.. ..#.. ..#.. ..#..',
+  Z: '##### ....# ...#. ..#.. .#... #.... #####',
+  0: '.###. #...# #..## #.#.# ##..# #...# .###.',
+  1: '..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.',
+  2: '.###. #...# ....# ...#. ..#.. .#... #####',
+  3: '####. ....# ....# .###. ....# ....# ####.',
+  4: '...#. ..##. .#.#. #..#. ##### ...#. ...#.',
+  5: '##### #.... ####. ....# ....# #...# .###.',
+  6: '.###. #.... #.... ####. #...# #...# .###.',
+  7: '##### ....# ...#. ..#.. .#... .#... .#...',
+  8: '.###. #...# #...# .###. #...# #...# .###.',
+  9: '.###. #...# #...# .#### ....# ....# .###.',
+  É: '...#. ##### #.... #.... ####. #.... #.... #####',
+  È: '.#... ##### #.... #.... ####. #.... #.... #####',
+  Ê: '..#.. ##### #.... #.... ####. #.... #.... #####',
+  À: '.#... .###. #...# #...# ##### #...# #...# #...#',
+  Ç: '.###. #...# #.... #.... #...# .###. ..#..',
+  ' ': '..... ..... ..... ..... ..... ..... .....',
+  '▸': '..... .#... .##.. .###. .##.. .#... .....',
+  '◂': '..... ...#. ..##. .###. ..##. ...#. .....',
+  '◇': '..... ..#.. .#.#. #...# .#.#. ..#.. .....',
+  '◈': '..... ..#.. .###. ##### .###. ..#.. .....',
+  '▣': '..... ##### #...# #.#.# #...# ##### .....',
+  '▢': '..... ##### #...# #...# #...# ##### .....',
+  '−': '..... ..... ..... ##### ..... ..... .....',
+  '—': '..... ..... ..... ##### ..... ..... .....',
+  '-': '..... ..... ..... .###. ..... ..... .....',
+  '+': '..... ..#.. ..#.. ##### ..#.. ..#.. .....',
+  '.': '..... ..... ..... ..... ..... ..... ..#..',
+  ',': '..... ..... ..... ..... ..... ..#.. .#...',
+  ':': '..... ..#.. ..... ..... ..... ..#.. .....',
+  '/': '....# ....# ...#. ..#.. .#... #.... #....',
+  '[': '.###. .#... .#... .#... .#... .#... .###.',
+  ']': '.###. ...#. ...#. ...#. ...#. ...#. .###.',
+  '(': '...#. ..#.. .#... .#... .#... ..#.. ...#.',
+  ')': '.#... ..#.. ...#. ...#. ...#. ..#.. .#...',
+  _: '..... ..... ..... ..... ..... ..... #####',
+  '…': '..... ..... ..... ..... ..... ..... #.#.#',
+  '%': '##..# ##..# ...#. ..#.. .#... #..## #..##',
+  "'": '..#.. ..#.. ..... ..... ..... ..... .....',
+  '#': '.#.#. .#.#. ##### .#.#. ##### .#.#. .#.#.',
+  '!': '..#.. ..#.. ..#.. ..#.. ..#.. ..... ..#..',
+  '?': '.###. #...# ....# ...#. ..#.. ..... ..#..',
+  '=': '..... ..... ##### ..... ##### ..... .....'
+};
+const SIGNS = {"E113":["##.##..#",".#..#.##","........","#..#..##","#..#...#","##.##.##","#..#..##","##.##.#."],"E0E8":["#..#..##","##.##..#","....#...","#..##.##","#...#.##","##.##..#","##.#..##","##.#...#"],"E188":["#..#..##","##.##.##","......#.","#..#..#.","#..#..#.","##.##.##","##.##.##","##.##.##"],"E189":[".#.##.#.","##....##","...#....","##....#.",".#.##.#.","##....##","##.#..##","#..##.##"],"E08C":["#...#.##","##.##.##",".#....#.","##.##.#.",".#..#.#.","##.##.##","#..##.##","#..#..##"],"E13C":["##.#..##","##.##...","#.....#.","#..##...","#..##.##","##..#...","##.##.#.","##.##.##"]};
+const AR_ROWS = ["....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "....................................................................................###....###.", "..........##...##...................................................................###....###.", ".........####.####..................................................................###....###.", ".........####.####..................................................................###....###.", ".........####.####.......................####.......................................###....###.", ".###......##...##......................######.......................................###....###.", ".###....................###..........#########......................................###....###.", "####....................###.........##########...........................###........###....###.", "###.....................###........###########...................###.....###........###....###.", "###.....................###........####....####.........###......###.....###........###....###.", "###.....................###.......####.....####........####......###.....###........###....###.", "####....................###.......###......#####.......####......###.....###........###....###.", "#####..................#####......###.......####......####......#####...#####......####....###.", "#######################################################################################....###.", ".#######################.################################################.#############....###.", "..#####################..#########.##############################.#######.############.....###.", "...###################....#######...#########.#########..#######..######...###########.....###.", "......##############.......#####.....########..#######.....####....####.....########.......###."];
+(() => {
+  const FONT = {}; for (const [k, v] of Object.entries(FONT_SRC)) FONT[k] = v.split(' ')
+  const COL = { w:'#ffffff', g:'#7a7a7a', c:'#72dec2', o:'#ffb545', k:'#000000' }
+  function dp (g, x, y, w, h) { const sx = w * .16, sy = h * .16
+    g.moveTo(x + sx, y); g.lineTo(x + w - sx, y); g.moveTo(x + sx, y + h); g.lineTo(x + w - sx, y + h)
+    g.moveTo(x, y + sy); g.lineTo(x, y + h - sy); g.moveTo(x + w, y + sy); g.lineTo(x + w, y + h - sy) }
+  function grid (g, rows, x, y, q, col, lw) { g.strokeStyle = COL[col]; g.lineWidth = lw; g.setLineDash([]); g.beginPath()
+    rows.forEach((r, i) => [...r].forEach((c, j) => { if (c === '#') dp(g, x + j * q, y + i * q, q, q) })); g.stroke() }
+  const txt = (g, s, x, y, p, col) => [...s].forEach((ch, i) => { const r = FONT[ch]; if (r) grid(g, r, x + i * 6 * p, y, p, col, Math.max(.85, p * .42)) })
+  const tw = (s, p) => s.length * 6 * p - p
+  function canvas (el, w, h) { const d = window.devicePixelRatio || 1; el.width = Math.ceil(w * d); el.height = Math.ceil(h * d)
+    el.style.width = w + 'px'; el.style.height = h + 'px'; const g = el.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); return g }
+  document.querySelectorAll('canvas.ttl').forEach(el => {
+    const k = el.dataset.big ? 1.6 : 1, ss = 26 * k, p = 2.6 * k, ap = 1.0 * k
+    const w = ss + 9 * k + tw('SPAT', p) + 10 * k + 95 * ap + 2, h = Math.max(ss, 25 * ap) + 2
+    const g = canvas(el, w, h)
+    grid(g, SIGNS.E113, 1, (h - ss) / 2, ss / 8, 'c', Math.max(.8, ss / 8 * .38))
+    txt(g, 'SPAT', ss + 9 * k, (h - 7 * p) / 2, p, 'w')
+    grid(g, AR_ROWS, ss + 9 * k + tw('SPAT', p) + 10 * k, (h - 25 * ap) / 2, ap, 'o', Math.max(.7, ap * .45))
+  })
+  { const el = document.getElementById('sig'), p = 1.4, s = 8.2 * p, w = 3 * s + 2 * p + 8 + tw('PIGEONS STUDIO', p), g = canvas(el, w, s + 2)
+    ;['E0E8', 'E188', 'E189'].forEach((c, i) => grid(g, SIGNS[c], 1 + i * (s + p), 1, s / 8, 'g', .8))
+    txt(g, 'PIGEONS STUDIO', 3 * (s + p) + 8, 1 + (s - 7 * p) / 2, p, 'g') }
+  { const el = document.getElementById('lbl_i'), p = 1.5, s = 8.2 * p, w = s + 6 + tw('IPHONE', p), g = canvas(el, w, s)
+    grid(g, SIGNS.E13C, 0, 0, s / 8, 'k', .8); txt(g, 'IPHONE', s + 6, (s - 7 * p) / 2, p, 'k') }
+})()
+</script>
+</body>
+</html>

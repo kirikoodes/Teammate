@@ -1,0 +1,9 @@
+# Ordre des capteurs As-Simt, de GAUCHE a DROITE : le 1er recoit la sortie GAUCHE du norns,
+# le dernier la sortie DROITE (stereo -> SPAT de TEAMMATE), aussi position 0 -> 1 de /stream/pan.
+# Une ligne par capteur : <adresse MAC> [nom]. La MAC ne change jamais (contrairement a l'IP).
+# Pour inverser deux capteurs : echanger leurs lignes. Le stream relit ce fichier tout seul.
+# Un capteur absent de la liste est quand meme utilise, place apres ceux-ci (trie par MAC).
+4c:eb:d6:43:80:58  A
+08:3a:f2:45:3f:b0  B
+4c:eb:d6:43:87:c8  C
+4c:eb:d6:43:7d:88  D
