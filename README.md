@@ -5,6 +5,19 @@
 
 > © 2026 **kirikoo.des** — licensed under **AGPL-3.0** (see [LICENSE](LICENSE)). Free to use, study, share and modify — but any reuse or redistribution must **credit the author** and stay open-source under the same license.
 
+## ⬇ Télécharger / Download
+
+| | Version | Lien / Link |
+|---|---|---|
+| 🎛 | **NORNS** — le script complet pour le Monome Norns / the full Monome Norns script | **[TEAMMATE.POTO_norns.zip](https://github.com/kirikoodes/Teammate/releases/latest/download/TEAMMATE.POTO_norns.zip)** |
+| 💻 | **HTML** — sur ordinateur, PC ou Mac, sans rien installer / on a computer, PC or Mac, nothing to install | **[TEAMMATE.POTO_HTML.zip](https://github.com/kirikoodes/Teammate/releases/latest/download/TEAMMATE.POTO_HTML.zip)** |
+
+**Norns** — dans maiden / in maiden : `;install https://github.com/kirikoodes/Teammate`, puis / then SYSTEM > RESTART. Ou copier le dossier du zip dans / or copy the zip's folder into `dust/code/` (voir / see `INSTALLER.txt`).
+
+**HTML** — dézipper, ouvrir `TEAMMATE.POTO.html` avec **Chrome** ou **Edge**, autoriser le micro / unzip, open `TEAMMATE.POTO.html` with **Chrome** or **Edge**, allow the microphone. *(Safari : pas de MIDI / no MIDI.)*
+
+Toutes les versions / all versions : [Releases](https://github.com/kirikoodes/Teammate/releases)
+
 ---
 
 ## English
