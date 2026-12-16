@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#000000">
+<title>TEAMMATE.POTO السمت — norns virtuel</title>
+<style>
+  /* DA PIGEONS STUDIO : codes d'Orca en 2D, TOUT EN TIRETS (police 5x7, pixels aux coins ouverts) */
+  :root { --w:#ffffff; --g:#7a7a7a; --gl:#a3a3a3; --c:#72dec2; --o:#ffb545; --dot:#3a3a3a; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:#000; color:var(--w); overflow:hidden; font:12px ui-monospace,Consolas,monospace; }
+  #app { display:flex; height:100%; }
+  #stage { flex:1; min-width:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; padding:18px; position:relative; }
+  #panel { width:400px; overflow-y:auto; overflow-x:hidden; padding:14px 14px 40px; position:relative;
+    background-image: radial-gradient(circle, var(--dot) 0.8px, transparent 1.2px); background-size:12px 16px; border-left:2px dashed #2a2a2a; }
+  @media (max-aspect-ratio: 5/4) {
+    html,body { overflow:auto; } #app { flex-direction:column; height:auto; }
+    #panel { width:auto; border-left:none; border-top:2px dashed #2a2a2a; }
+  }
+  canvas.tx { display:block; image-rendering:auto; pointer-events:none; }
+  .gap { height:10px; } .sec { margin:18px 0 8px; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  button { background:#000; border:1.5px dashed var(--g); padding:7px 9px; cursor:pointer; line-height:0; }
+  button:hover { border-color:var(--w); }
+  button.on { background:var(--c); border:1.5px solid var(--c); }
+  button.mini { padding:5px 6px; }
+  button:disabled { opacity:.35; cursor:default; }
+  .kv { display:flex; justify-content:space-between; align-items:center; margin-top:8px; }
+  input[type=range] { -webkit-appearance:none; appearance:none; width:100%; height:22px; background:transparent; margin:4px 0 0; }
+  input[type=range]::-webkit-slider-runnable-track { height:2px; background-image: linear-gradient(90deg, var(--g) 50%, transparent 50%); background-size:6px 2px; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance:none; width:11px; height:16px; margin-top:-7px; background:var(--o); border:0; }
+  input[type=range]::-moz-range-track { height:2px; background-image: linear-gradient(90deg, var(--g) 50%, transparent 50%); background-size:6px 2px; }
+  input[type=range]::-moz-range-thumb { width:11px; height:16px; background:var(--o); border:0; border-radius:0; }
+
+  /* ---- le norns */
+  #dev { position:relative; display:flex; align-items:center; gap:4%; width:min(1100px, 100%); aspect-ratio: 2.35 / 1;
+    border:2px dashed #3a3a3a; border-radius:18px; padding:3.2% 3.5%; background:#050505; }
+  #scrbox { flex:0 0 62%; aspect-ratio:2/1; border:1.5px dashed #2c2c2c; padding:1.4%; background:#000; position:relative; }
+  #scr { width:100%; height:100%; display:block; image-rendering:pixelated; image-rendering:crisp-edges; }
+  #ctl { flex:1; height:100%; position:relative; }
+  .knob, .key { position:absolute; transform:translate(-50%,-50%); border-radius:50%; touch-action:none; user-select:none; cursor:pointer; }
+  .knob { width:23%; aspect-ratio:1; border:2px dashed var(--g); background:#0a0a0a; cursor:ns-resize; }
+  .knob:hover { border-color:var(--w); }
+  .knob i { position:absolute; left:50%; top:8%; width:9%; height:30%; margin-left:-4.5%; background:var(--o); transform-origin:50% 140%; }
+  .key { width:15%; aspect-ratio:1; border:2px dashed var(--gl); background:#000; }
+  .key:hover { border-color:var(--w); }
+  .key.down { background:var(--c); border:2px solid var(--c); }
+  .lbl { position:absolute; transform:translate(-50%,0); }
+  #hint { max-width:100%; }
+  #boot { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:rgba(0,0,0,.86); z-index:5; }
+  #boot button { padding:14px 18px; }
+  #con { width:min(1100px,100%); height:110px; overflow-y:auto; border:1.5px dashed #222; padding:6px 8px; font:11px ui-monospace,Consolas,monospace; color:#6d6d6d; white-space:pre-wrap; }
+  #con .e { color:var(--o); } #con .p { color:#9a9a9a; }
+  .bank { border:1.5px dashed #333; padding:8px; margin:8px 0; }
+  .bank.full { border-color:#555; }
+  .bank .top { display:flex; align-items:center; gap:8px; justify-content:space-between; }
+  .bank .row { margin-top:6px; }
+  #filein, #srcin { display:none; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage">
+    <div id="dev">
+      <div id="scrbox"><canvas id="scr" width="1024" height="512"></canvas></div>
+      <div id="ctl">
+        <div class="key" id="k1" style="left:22%;top:16%"></div>
+        <div class="knob" id="e1" style="left:62%;top:16%"><i></i></div>
+        <div class="knob" id="e2" style="left:30%;top:58%"><i></i></div>
+        <div class="knob" id="e3" style="left:74%;top:58%"><i></i></div>
+        <div class="key" id="k2" style="left:30%;top:88%"></div>
+        <div class="key" id="k3" style="left:74%;top:88%"></div>
+      </div>
+    </div>
+    <canvas class="tx" id="hint"></canvas>
+    <div id="con"></div>
+    <div id="boot">
+      <canvas class="tx" id="boot_t"></canvas>
+      <button id="go" data-l="{E113} ALLUMER LE NORNS"></button>
+      <canvas class="tx" id="boot_s"></canvas>
+    </div>
+  </div>
+  <div id="panel">
+    <canvas class="tx" id="t_title"></canvas>
+    <div style="height:4px"></div>
+    <canvas class="tx" id="t_sig"></canvas>
+    <div class="gap"></div>
+    <canvas class="tx" id="status"></canvas><div style="height:6px"></div><canvas class="tx" id="status2"></canvas>
+
+    <div class="sec"><canvas class="tx" data-s="# {E139} ENTRÉE #"></canvas></div>
+    <canvas class="tx" id="inmeter"></canvas>
+    <div class="kv"><canvas class="tx" data-s="GAIN MICRO" data-c="g"></canvas><canvas class="tx" id="ingv"></canvas></div>
+    <input type="range" id="ingain" min="0" max="4" step="0.05" value="1">
+    <div class="gap"></div>
+    <div class="row">
+      <button id="mon" data-l="{E08C} ÉCOUTE MICRO"></button>
+      <button id="srcbtn" data-l="{E08E} JOUER UN FICHIER"></button>
+      <button id="srcstop" class="mini" data-l="STOP"></button>
+    </div>
+    <div class="gap"></div>
+    <canvas class="tx" data-s="{E124:o} ÉCOUTE = CASQUE SEULEMENT (LARSEN)" data-c="gl" data-p="1.5"></canvas>
+    <input type="file" id="srcin" accept="audio/*">
+
+    <div class="sec"><canvas class="tx" data-s="# {E0E6} SORTIE #"></canvas></div>
+    <div class="kv"><canvas class="tx" data-s="VOLUME" data-c="g"></canvas><canvas class="tx" id="volv"></canvas></div>
+    <input type="range" id="vol" min="0" max="1.5" step="0.01" value="0.9">
+    <div class="gap"></div><canvas class="tx" id="outmeter"></canvas>
+
+    <div class="sec"><canvas class="tx" data-s="# {E11C} BANQUES DE SONS #"></canvas></div>
+    <canvas class="tx" data-s="{E073:o} IMPORTER = TES SONS -> 48 GRAINS" data-c="gl" data-p="1.5"></canvas><div style="height:5px"></div>
+    <canvas class="tx" data-s="{E122:o} CHARGER = DANS LE CORPUS (P.48)" data-c="gl" data-p="1.5"></canvas>
+    <div id="banks"></div>
+    <input type="file" id="filein" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aif,.aiff" multiple>
+
+    <div class="sec"><canvas class="tx" data-s="# {E134} MIDI #"></canvas></div>
+    <div id="midis"></div>
+
+    <div class="sec"><canvas class="tx" data-s="# {E13C} CLAVIER #"></canvas></div>
+    <canvas class="tx" data-s="{E073:o} 1 2 3 = K1 K2 K3 (MAINTENIR)" data-c="gl" data-p="1.6"></canvas><div class="gap"></div>
+    <canvas class="tx" data-s="{E0B3:o} <- -> = E1 · Q W = E2 · A S = E3" data-c="gl" data-p="1.6"></canvas><div class="gap"></div>
+    <canvas class="tx" data-s="{E099:o} MOLETTE / GLISSER SUR UN BOUTON = E" data-c="gl" data-p="1.6"></canvas><div class="gap"></div>
+    <canvas class="tx" data-s="{E096:o} K2+K3 = CHOIX RECHERCHE / PERFORMANCE" data-c="gl" data-p="1.6"></canvas>
+
+    <div class="sec"><canvas class="tx" data-s="# {E0E3} SANS MATÉRIEL ICI #"></canvas></div>
+    <canvas class="tx" data-s="WIFI · T-DECK/LORA · TRIPODES SAMT" data-c="g" data-p="1.5"></canvas><div style="height:5px"></div>
+    <canvas class="tx" data-s="MOLETTE · CREW · OSC OUT : PAGES MUETTES" data-c="g" data-p="1.5"></canvas>
+    <div class="gap"></div><div class="gap"></div>
+    <button id="wipe" class="mini" data-l="{E124} TOUT EFFACER (RÉGLAGES + BANQUES)"></button>
+  </div>
+</div>
+
+<script>
+/*FONT*/
+/*SIGNS*/
+const LUA_SRC = /*LUA_SRC*/;
+const WORKLET_SRC = /*WORKLET*/;
+const MAIN_SCRIPT = 'TEAMMATE.POTO';
+</script>
+<script>
+/*FENGARI*/
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id)
+  // ================================================================ POLICE EN TIRETS + SIGNES AS-SIMT (DA PIGEONS STUDIO)
+  const FONT = {}
+  for (const [k, v] of Object.entries(FONT_SRC)) FONT[k] = v.split(' ')
+  Object.assign(FONT, {
+    '·': '..... ..... ..... ..#.. ..... ..... .....'.split(' '),
+    '→': '..... ..#.. ...#. ##### ...#. ..#.. .....'.split(' '),
+    '*': '..... #.#.# .###. ##### .###. #.#.# .....'.split(' '),
+    '>': '.#... ..#.. ...#. ....# ...#. ..#.. .#...'.split(' '),
+    '<': '...#. ..#.. .#... #.... .#... ..#.. ...#.'.split(' ')
+  })
+  const COL = { w:'#ffffff', g:'#7a7a7a', gl:'#a3a3a3', c:'#72dec2', o:'#ffb545', k:'#000000', dot:'#3a3a3a' }
+  const MAP = { '✓':'*', '×':'X', '–':'-', '—':'-', '’':"'" }
+  function rowsOf (ch) {
+    if (MAP[ch]) ch = MAP[ch]
+    let u = ch.toUpperCase()
+    if (FONT[u]) return FONT[u]
+    u = u.normalize('NFD').replace(/[̀-ͯ]/g, '')
+    return FONT[u] || FONT['?']
+  }
+  function dashPix (g, x, y, w, h) {
+    const sx = w * 0.16, sy = h * 0.16
+    g.moveTo(x + sx, y); g.lineTo(x + w - sx, y)
+    g.moveTo(x + sx, y + h); g.lineTo(x + w - sx, y + h)
+    g.moveTo(x, y + sy); g.lineTo(x, y + h - sy)
+    g.moveTo(x + w, y + sy); g.lineTo(x + w, y + h - sy)
+  }
+  const CODES = Object.keys(SIGNS)
+  const DEC_MS = 620
+  function decoded (code, born, salt) {
+    const age = performance.now() - (born || 0)
+    if (age >= DEC_MS) return code
+    const h = (Math.floor(age / 70) * 2654435761 + (salt || 0) * 40503) >>> 0
+    return CODES[h % CODES.length]
+  }
+  function tokens (s) {
+    const out = [], re = /\{([0-9A-F]{4})(?::([a-z]+))?\}|./gsu
+    let m; while ((m = re.exec(s))) out.push(m[1] ? { sign: m[1], col: m[2] } : { ch: m[0] })
+    return out
+  }
+  const ADV = 6, SADV = 10
+  const textW = (s, p) => tokens(String(s)).reduce((w, t) => w + (t.sign ? SADV : ADV) * p, 0) - p
+  function signAt (g, code, x, y, size, col, alpha) {
+    const rows = SIGNS[code]; if (!rows) return
+    const q = size / 8
+    g.save(); g.globalAlpha = alpha == null ? 1 : alpha
+    g.strokeStyle = COL[col] || col; g.lineWidth = Math.max(0.8, q * 0.38); g.lineCap = 'butt'
+    g.beginPath()
+    for (let r = 0; r < 8; r++) for (let c = 0; c < 8; c++) if (rows[r][c] === '#') dashPix(g, x + c * q, y + r * q, q, q)
+    g.stroke(); g.restore()
+  }
+  function dtext (g, s, x, y, p, col, align, alpha, born) {
+    s = String(s)
+    const tk = tokens(s)
+    if (align === 'center') x -= textW(s, p) / 2
+    else if (align === 'right') x -= textW(s, p)
+    g.save(); g.globalAlpha = alpha == null ? 1 : alpha
+    g.strokeStyle = COL[col] || col; g.lineWidth = Math.max(0.85, p * 0.42); g.lineCap = 'butt'
+    g.beginPath()
+    let cx = x
+    const signs = []
+    tk.forEach((t, i) => {
+      if (t.sign) { signs.push([t, cx, i]); cx += SADV * p; return }
+      if (t.ch !== ' ') {
+        const rows = rowsOf(t.ch), r0 = rows.length > 7 ? -1 : 0
+        for (let r = 0; r < rows.length; r++) for (let c = 0; c < 5; c++)
+          if (rows[r][c] === '#') dashPix(g, cx + c * p, y + (r + r0) * p, p, p)
+      }
+      cx += ADV * p
+    })
+    g.stroke(); g.restore()
+    const sc = col === 'k' ? 'k' : null
+    for (const [t, sx, i] of signs) signAt(g, decoded(t.sign, born, i), sx, y - 0.6 * p, 8.2 * p, sc || t.col || 'c', alpha)
+  }
+  const AR_W = AR_ROWS[0].length, AR_H = AR_ROWS.length
+  function drawAr (g, x, y, p, col) {
+    g.save(); g.strokeStyle = COL[col] || col; g.lineWidth = Math.max(0.7, p * 0.45); g.lineCap = 'butt'
+    g.beginPath()
+    for (let r = 0; r < AR_H; r++) for (let c = 0; c < AR_W; c++) if (AR_ROWS[r][c] === '#') dashPix(g, x + c * p, y + r * p, p, p)
+    g.stroke(); g.restore()
+  }
+  const DPR = () => Math.max(1, window.devicePixelRatio || 1)
+  const decoding = new Set(), withSigns = new Set()
+  function paintTx (el, s, col, p, bg) {
+    p = p || +el.dataset.p || 2
+    col = col || el.dataset.c || 'w'
+    el._a = [s, col, p, bg]
+    if (s.includes('{')) {
+      if (el._s !== s) { el._s = s; el._born = performance.now(); decoding.add(el) }
+      withSigns.add(el)
+    }
+    const age = performance.now() - (el._born || 0)
+    const phase = s.includes('{') && age < DEC_MS ? Math.floor(age / 70) : -1
+    const key = s + '|' + col + '|' + p + '|' + bg + '|' + DPR() + '|' + phase
+    if (el._k === key) return
+    el._k = key
+    const d = DPR(), w = Math.max(1, textW(s, p)) + 2, h = 9 * p + 2
+    el.width = Math.ceil(w * d); el.height = Math.ceil(h * d)
+    el.style.width = w + 'px'; el.style.height = h + 'px'
+    const g = el.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h)
+    if (bg) { g.fillStyle = COL[bg] || bg; g.fillRect(0, 0, w, h) }
+    dtext(g, s, 1, 1 + p, p, col, null, 1, el._born)
+  }
+  let nextGlitch = 0
+  function tickSigns () {
+    const now = performance.now()
+    if (now > nextGlitch && withSigns.size) {
+      nextGlitch = now + 1800 + Math.random() * 2600
+      const live = [...withSigns].filter(e => e.isConnected)
+      if (live.length) { const e = live[(Math.random() * live.length) | 0]; e._born = now; decoding.add(e) }
+    }
+    for (const el of decoding) {
+      if (!el.isConnected) { decoding.delete(el); continue }
+      paintTx(el, ...el._a)
+      if (now - el._born > DEC_MS + 80) decoding.delete(el)
+    }
+  }
+  function dgaugeTx (el, n, p, v, col) {
+    const d = DPR(), w = n * (p + p * 0.5) + 2, h = 3 * p
+    const key = [n, p, Math.round(v * n), col, d].join('|')
+    if (el._k === key) return
+    el._k = key
+    el.width = Math.ceil(w * d); el.height = Math.ceil(h * d); el.style.width = w + 'px'; el.style.height = h + 'px'
+    const g = el.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h)
+    const k = Math.round(Math.min(1, Math.max(0, v)) * n)
+    g.lineWidth = Math.max(0.85, p * 0.42); g.strokeStyle = COL[col] || col; g.beginPath()
+    for (let i = 0; i < k; i++) dashPix(g, 1 + i * (p * 1.5), 1, p, p * 1.6)
+    g.stroke(); g.fillStyle = COL.dot
+    for (let i = k; i < n; i++) g.fillRect(1 + i * (p * 1.5) + p / 2 - 0.6, 1 + p * 0.8 - 0.6, 1.2, 1.2)
+  }
+  function paintBtn (b, label) {
+    if (label != null) b.dataset.l = label
+    let c = b.querySelector('canvas.tx'); if (!c) { c = document.createElement('canvas'); c.className = 'tx'; b.appendChild(c) }
+    paintTx(c, b.dataset.l, b.classList.contains('on') ? 'k' : 'w', b.classList.contains('mini') ? 1.6 : 2)
+  }
+  function setOn (b, on) { if (b.classList.contains('on') !== !!on) b.classList.toggle('on', !!on); paintBtn(b) }
+
+  // ================================================================ CONSOLE (comme maiden)
+  const con = $('con')
+  let lastErr = '', lastErrN = 0
+  function clog (s, cls) {
+    s = String(s)
+    if (cls === 'e') {
+      if (s === lastErr) { lastErrN++; if (lastErrN > 3) return } else { lastErr = s; lastErrN = 0 }
+      console.error(s)
+    }
+    const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = s
+    con.appendChild(d)
+    while (con.childNodes.length > 300) con.removeChild(con.firstChild)
+    con.scrollTop = con.scrollHeight
+  }
+
+  // ================================================================ DISQUE VIRTUEL (IndexedDB) : reglages, banques
+  const vfs = {
+    text: new Map(), bin: new Set(), db: null,
+    norm (p) { return String(p).replace(/\/+/g, '/') },
+    async init () {
+      try {
+        this.db = await new Promise((res, rej) => {
+          const r = indexedDB.open('teammate-poto-norns', 1)
+          r.onupgradeneeded = () => { r.result.createObjectStore('text'); r.result.createObjectStore('bin') }
+          r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error)
+        })
+        await new Promise((res) => {
+          const tx = this.db.transaction(['text', 'bin'])
+          const st = tx.objectStore('text'), cur = st.openCursor()
+          cur.onsuccess = () => { const c = cur.result; if (c) { this.text.set(c.key, c.value); c.continue() } }
+          const kr = tx.objectStore('bin').getAllKeys()
+          kr.onsuccess = () => { for (const k of kr.result) this.bin.add(k) }
+          tx.oncomplete = res; tx.onerror = res
+        })
+      } catch (e) { this.db = null; clog('disque virtuel indisponible (rien ne sera garde) : ' + e, 'e') }
+    },
+    put (store, k, v) { if (!this.db) return; try { this.db.transaction(store, 'readwrite').objectStore(store).put(v, k) } catch (e) { clog('ecriture : ' + e, 'e') } },
+    del (store, k) { if (!this.db) return; try { this.db.transaction(store, 'readwrite').objectStore(store).delete(k) } catch (e) {} },
+    read (p) { p = this.norm(p); return this.text.has(p) ? this.text.get(p) : null },
+    write (p, s) { p = this.norm(p); this.text.set(p, s); this.put('text', p, s); onFiles() },
+    exists (p) { p = this.norm(p); return this.text.has(p) || this.bin.has(p) },
+    remove (p) { p = this.norm(p); const had = this.text.delete(p) | this.bin.delete(p); this.del('text', p); this.del('bin', p); onFiles(); return !!had },
+    readBin (p) {
+      p = this.norm(p)
+      if (!this.db || !this.bin.has(p)) return Promise.resolve(this.mem && this.mem.get(p) || null)
+      return new Promise(res => { const r = this.db.transaction('bin').objectStore('bin').get(p); r.onsuccess = () => res(r.result || null); r.onerror = () => res(null) })
+    },
+    writeBin (p, ab) { p = this.norm(p); this.bin.add(p); if (!this.db) { (this.mem = this.mem || new Map()).set(p, ab) } else this.put('bin', p, ab); onFiles() },
+    async wipe () { this.text.clear(); this.bin.clear(); if (this.db) { const tx = this.db.transaction(['text', 'bin'], 'readwrite'); tx.objectStore('text').clear(); tx.objectStore('bin').clear() } }
+  }
+  let filesDirty = true
+  function onFiles () { filesDirty = true }
+
+  // ================================================================ WAV
+  function wavEncode (f32, sr) {
+    const n = f32.length, b = new ArrayBuffer(44 + n * 2), d = new DataView(b)
+    const W = (o, s) => { for (let i = 0; i < s.length; i++) d.setUint8(o + i, s.charCodeAt(i)) }
+    W(0, 'RIFF'); d.setUint32(4, 36 + n * 2, true); W(8, 'WAVE'); W(12, 'fmt '); d.setUint32(16, 16, true)
+    d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, sr, true); d.setUint32(28, sr * 2, true)
+    d.setUint16(32, 2, true); d.setUint16(34, 16, true); W(36, 'data'); d.setUint32(40, n * 2, true)
+    for (let i = 0; i < n; i++) { const s = Math.max(-1, Math.min(1, f32[i])); d.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true) }
+    return b
+  }
+
+  // ================================================================ AUDIO : softcut (worklet), analyse, reverb, entrees
+  let ac = null, node = null, nodeOK = false
+  const A = { amp: 0, chroma: new Array(12).fill(0), pitch: 0, pitchT: 0, cen: 0, flat: 0, specT: 0 }
+  let inGain, adcGain, monGain, master, analyser, revIn, conv, revRet, revCut, revMon, micOK = false, micErr = ''
+  let monUser = false, levelMonitor = 1, revOn = false, revRetDb = 0, revCutDb = 0, revMonDb = -8, revTime = 2, revTimer = 0
+  let srcNode = null, outAn = null, outPeak = 0
+  const obuf = new Float32Array(1024)
+  const scQ = []
+  const dbAmp = db => Math.pow(10, db / 20)
+  async function audioInit () {
+    ac = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' })
+    try { await ac.resume() } catch (e) {}
+    inGain = ac.createGain(); inGain.gain.value = 0.5 * +$('ingain').value
+    inGain.channelCount = 2; inGain.channelCountMode = 'explicit'; inGain.channelInterpretation = 'speakers'
+    adcGain = ac.createGain(); adcGain.channelCount = 2; adcGain.channelCountMode = 'explicit'
+    monGain = ac.createGain(); monGain.gain.value = 0
+    master = ac.createGain(); master.gain.value = +$('vol').value
+    analyser = ac.createAnalyser(); analyser.fftSize = 2048; analyser.smoothingTimeConstant = 0
+    conv = ac.createConvolver(); revRet = ac.createGain(); revRet.gain.value = 0
+    revCut = ac.createGain(); revMon = ac.createGain()
+    makeIR()
+    inGain.connect(adcGain); adcGain.connect(analyser); adcGain.connect(monGain); monGain.connect(master)
+    monGain.connect(revMon); revMon.connect(conv); revCut.connect(conv); conv.connect(revRet); revRet.connect(master)
+    master.connect(ac.destination)
+    outAn = ac.createAnalyser(); outAn.fftSize = 1024; master.connect(outAn)
+    // le moteur softcut : AudioWorklet (blob: puis data:) ; ouvert en fichier local certains navigateurs refusent ->
+    // meme moteur sur le fil principal (ScriptProcessor), un peu plus de latence
+    const urls = [() => URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' })),
+                  () => 'data:application/javascript;base64,' + btoa(unescape(encodeURIComponent(WORKLET_SRC)))]
+    for (const mk of urls) {
+      if (nodeOK || !ac.audioWorklet) break
+      try {
+        await ac.audioWorklet.addModule(mk())
+        node = new AudioWorkletNode(ac, 'teammate-softcut', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [2],
+          channelCount: 2, channelCountMode: 'explicit', channelInterpretation: 'speakers' })
+        node.port.onmessage = e => onWorklet(e.data)
+        adcGain.connect(node); node.connect(master); node.connect(revCut)
+        nodeOK = 'worklet'
+      } catch (e) { console.warn('worklet', e) }
+    }
+    if (!nodeOK) {
+      try {
+        let Proc = null
+        const port = { postMessage: m => onWorklet(m), onmessage: null }
+        new Function('sampleRate', 'AudioWorkletProcessor', 'registerProcessor', WORKLET_SRC)(
+          ac.sampleRate, class { constructor () { this.port = port } }, (n, c) => { Proc = c })
+        const proc = new Proc()
+        const spn = ac.createScriptProcessor(2048, 2, 2)
+        const iL = new Float32Array(128), iR = new Float32Array(128), oL = new Float32Array(128), oR = new Float32Array(128)
+        spn.onaudioprocess = ev => {
+          const a = ev.inputBuffer, b = ev.outputBuffer, A0 = a.getChannelData(0), A1 = a.numberOfChannels > 1 ? a.getChannelData(1) : A0
+          const B0 = b.getChannelData(0), B1 = b.getChannelData(1)
+          for (let o = 0; o < B0.length; o += 128) {
+            iL.set(A0.subarray(o, o + 128)); iR.set(A1.subarray(o, o + 128))
+            proc.process([[iL, iR]], [[oL, oR]])
+            B0.set(oL, o); B1.set(oR, o)
+          }
+        }
+        node = { port: { postMessage: m => proc.port.onmessage && proc.port.onmessage({ data: m }) } }
+        adcGain.connect(spn); spn.connect(master); spn.connect(revCut)
+        nodeOK = 'script'
+      } catch (e) { clog('moteur audio indisponible : ' + e, 'e') }
+    }
+    try {
+      const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+      ac.createMediaStreamSource(st).connect(inGain); micOK = true
+    } catch (e) { micErr = String(e && e.name || e); clog('micro refuse ou absent (' + micErr + ') : importe des sons ou joue un fichier', 'e') }
+    applyRev()
+  }
+  function makeIR () {
+    const sr = ac.sampleRate, len = Math.max(0.3, Math.min(8, revTime * 1.1)), n = Math.floor(sr * len)
+    const b = ac.createBuffer(2, n, sr)
+    for (let c = 0; c < 2; c++) {
+      const d = b.getChannelData(c)
+      for (let i = 0; i < n; i++) { const t = i / sr; d[i] = (Math.random() * 2 - 1) * Math.exp(-6.9 * t / Math.max(0.2, revTime)) * (t < 0.01 ? t / 0.01 : 1) }
+    }
+    conv.buffer = b
+  }
+  function applyRev () {
+    if (!ac) return
+    const t = ac.currentTime
+    revRet.gain.setTargetAtTime(revOn ? dbAmp(revRetDb) * 0.35 : 0, t, 0.05)
+    revCut.gain.setTargetAtTime(dbAmp(revCutDb), t, 0.05)
+    revMon.gain.setTargetAtTime(dbAmp(revMonDb), t, 0.05)
+    monGain.gain.setTargetAtTime(monUser ? levelMonitor : 0, t, 0.03)
+  }
+  function onWorklet (d) {
+    if (d.t === 'an') { A.amp = d.amp; for (let i = 0; i < 12; i++) A.chroma[i] = d.chroma[i]; tick(); return }
+    if (d.t === 'wdata') { const cb = wcb.get(d.id); wcb.delete(d.id); if (cb) cb(d.data) }
+  }
+  const wcb = new Map(); let wid = 0
+  function scFlush () { if (scQ.length && node) { node.port.postMessage({ t: 'c', a: scQ.splice(0) }) } else scQ.length = 0 }
+  // analyse FFT (hauteur, centroide, platitude) : a la demande, au plus toutes les 15 ms
+  const tbuf = new Float32Array(2048), fbuf = new Float32Array(1024)
+  function pitchNow () {
+    const now = performance.now()
+    if (now - A.pitchT < 15 || !analyser) return A.pitch
+    A.pitchT = now
+    analyser.getFloatTimeDomainData(tbuf)
+    const f = detectPitch(tbuf, ac.sampleRate)
+    if (f > 0) A.pitch = f
+    return A.pitch
+  }
+  function specNow () {
+    const now = performance.now()
+    if (now - A.specT < 15 || !analyser) return
+    A.specT = now
+    analyser.getFloatFrequencyData(fbuf)
+    const binHz = ac.sampleRate / 2048
+    let sm = 0, sfm = 0, slog = 0, sp = 0, n = 0
+    for (let k = 1; k < fbuf.length; k++) {
+      const db = Math.max(-160, fbuf[k]); const p = Math.pow(10, db / 10), m = Math.sqrt(p)
+      sm += m; sfm += m * k * binHz; slog += Math.log(p); sp += p; n++
+    }
+    const quiet = sp / n < 1e-11
+    A.cen = !quiet && sm > 1e-9 ? sfm / sm : 0
+    A.flat = !quiet && sp > 0 ? Math.exp(slog / n) / (sp / n) : 0
+  }
+  function detectPitch (x, sr) {
+    // autocorrelation normalisee (type YIN), 60..4000 Hz ; 0 si pas de hauteur nette
+    const N = x.length, minL = Math.floor(sr / 4000), maxL = Math.min(Math.floor(sr / 60), N >> 1)
+    let e = 0; for (let i = 0; i < N; i++) e += x[i] * x[i]
+    if (e / N < 1e-6) return 0
+    const W = N - maxL, d = new Float32Array(maxL + 1)
+    for (let l = minL; l <= maxL; l++) { let s = 0; for (let i = 0; i < W; i++) { const q = x[i] - x[i + l]; s += q * q } d[l] = s }
+    let run = 0, best = -1
+    const cm = new Float32Array(maxL + 1)
+    for (let l = 1; l <= maxL; l++) { if (l < minL) { cm[l] = 1; continue } run += d[l]; cm[l] = run > 0 ? d[l] * l / run : 1 }
+    for (let l = minL + 1; l < maxL; l++) if (cm[l] < 0.15 && cm[l] <= cm[l - 1] && cm[l] <= cm[l + 1]) { best = l; break }
+    if (best < 0) return 0
+    const a = cm[best - 1], b = cm[best], c = cm[best + 1], den = a - 2 * b + c
+    const sh = den !== 0 ? 0.5 * (a - c) / den : 0
+    return sr / (best + sh)
+  }
+  function pollValue (name) {
+    if (name === 'amp_in_l' || name === 'amp_in_r' || name === 'tm_rms') return A.amp
+    if (name === 'pitch_in_l' || name === 'pitch_in_r' || name === 'tm_freq') return pitchNow()
+    if (name === 'tm_centroid') { specNow(); return A.cen }
+    if (name === 'tm_flatness') { specNow(); return A.flat }
+    if (name === 'tm_gate') return A.amp > 0.008 ? 1 : 0
+    if (name.startsWith('tm_chr')) return A.chroma[+name.slice(6)] || 0
+    return 0
+  }
+  function audioCmd (k, a) {
+    switch (k) {
+      case 'level_adc': if (adcGain) adcGain.gain.setTargetAtTime(a, ac.currentTime, 0.02); break
+      case 'level_monitor': levelMonitor = a; applyRev(); break
+      case 'level_cut': scQ.push(['level_cut', a]); break
+      case 'rev_on': revOn = true; applyRev(); break
+      case 'rev_off': revOn = false; applyRev(); break
+      case 'rev_return_level': revRetDb = a; applyRev(); break
+      case 'rev_cut_input': revCutDb = a; applyRev(); break
+      case 'rev_monitor_input': revMonDb = a; applyRev(); break
+      case 'rev_mid_time': if (Math.abs(a - revTime) > 0.05) { revTime = a; clearTimeout(revTimer); revTimer = setTimeout(makeIR, 250) } break
+    }
+  }
+  async function scRead (path, ss, sd, dur, ch, pre, mix) {
+    const ab = await vfs.readBin(path)
+    if (!ab) { clog('fichier introuvable : ' + path, 'e'); return }
+    try {
+      const buf = await ac.decodeAudioData(ab.slice(0))
+      const sr = buf.sampleRate, c0 = buf.getChannelData(0)
+      const s = Math.floor(ss * sr), n = dur > 0 ? Math.min(Math.floor(dur * sr), c0.length - s) : c0.length - s
+      const data = c0.slice(s, s + Math.max(0, n))
+      node && node.port.postMessage({ t: 'read', ch, dst: sd, data, preserve: pre, mix }, [data.buffer])
+    } catch (e) { clog('lecture ' + path + ' : ' + e, 'e') }
+  }
+  function scWrite (path, start, dur, ch) {
+    if (!node) return
+    const id = ++wid
+    wcb.set(id, data => vfs.writeBin(path, wavEncode(data, ac.sampleRate)))
+    node.port.postMessage({ t: 'write', id, ch, start, dur: dur > 0 ? dur : 350 - start })
+  }
+
+  // ================================================================ MIDI (WebMIDI : Chrome / Edge)
+  let midiAcc = null, mports = []
+  async function midiInit () {
+    midiScan()
+    if (!navigator.requestMIDIAccess) return
+    try { midiAcc = await navigator.requestMIDIAccess({ sysex: false }); midiAcc.onstatechange = midiScan; midiScan() }
+    catch (e) { clog('MIDI materiel indisponible (' + (e && e.name || e) + ') : le SYNTH NAVIGATEUR reste branche', 'e') }
+  }
+  function midiScan () {
+    const names = []
+    if (midiAcc) {
+      for (const o of midiAcc.outputs.values()) if (!names.includes(o.name)) names.push(o.name)
+      for (const i of midiAcc.inputs.values()) if (!names.includes(i.name)) names.push(i.name)
+    }
+    mports = names.slice(0, 15).map(n => ({ name: n, out: midiAcc && [...midiAcc.outputs.values()].find(o => o.name === n) }))
+    mports.push({ name: 'SYNTH NAVIGATEUR', synth: true })    // synthe integre : MGEN / NIAKABY / METABO s'entendent sans materiel
+    if (L) luaMidiPorts()
+    paintMidi()
+    if (!midiAcc) return
+    for (const i of midiAcc.inputs.values()) {
+      const idx = mports.findIndex(p => p.name === i.name)
+      i.onmidimessage = idx < 0 ? null : (ev => { const d = ev.data; luaCall2('__midi_in', idx + 1, d[0], d.length > 1 ? d[1] : -1, d.length > 2 ? d[2] : -1) })
+    }
+  }
+  function midiSend (port, a, b, c) {
+    const p = mports[port - 1]; if (!p) return
+    if (p.synth) { synthMsg(a, b, c); return }
+    if (!p.out) return
+    const m = [a]; if (b >= 0) m.push(b); if (c >= 0) m.push(c)
+    try { p.out.send(m) } catch (e) {}
+  }
+
+  // ================================================================ SYNTH NAVIGATEUR (port MIDI virtuel)
+  // 4 timbres selon le canal (1 corde pincee · 2 cloche/gamelan · 3 rond · 4 anche) puis ca recommence.
+  const voices = new Map(); let synthOut = null
+  function synthMsg (a, b, c) {
+    if (!ac || b < 0) return
+    const t = a & 0xF0, ch = a & 15
+    if (t === 0x90 && c > 0) synthOn(ch, b, c)
+    else if (t === 0x80 || (t === 0x90 && c === 0)) synthOff(ch, b)
+    else if (t === 0xB0 && (b === 123 || b === 120)) for (const k of [...voices.keys()]) if ((k >> 8) === ch) synthOff(ch, k & 255)
+  }
+  function synthOn (ch, n, vel) {
+    if (!synthOut) { synthOut = ac.createGain(); synthOut.gain.value = 0.22; synthOut.connect(master); synthOut.connect(revCut) }
+    synthOff(ch, n, true)
+    if (voices.size > 40) { const k = voices.keys().next().value; synthOff(k >> 8, k & 255, true) }
+    const now = ac.currentTime, f = 440 * Math.pow(2, (n - 69) / 12), kind = ch % 4, a = Math.pow(vel / 127, 1.6)
+    const o = ac.createOscillator(), env = ac.createGain(), m = ac.createOscillator(), mg = ac.createGain()
+    o.frequency.value = f; env.gain.value = 0
+    const P = [ { w: 'triangle', r: 2, mi: 0.6, d: 0.9, s: 0.15 }, { w: 'sine', r: 3.5, mi: 2.2, d: 2.6, s: 0.0 },
+                { w: 'sine', r: 1, mi: 0.3, d: 0.4, s: 0.6 }, { w: 'square', r: 1, mi: 0.0, d: 0.3, s: 0.45 } ][kind]
+    o.type = P.w; m.frequency.value = f * P.r
+    mg.gain.setValueAtTime(f * P.mi, now); mg.gain.exponentialRampToValueAtTime(Math.max(0.01, f * P.mi * 0.1), now + P.d)
+    m.connect(mg); mg.connect(o.frequency)
+    let out = env
+    if (kind === 3) { const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = Math.min(8000, f * 6); env.connect(lp); out = lp }
+    env.gain.setValueAtTime(0, now); env.gain.linearRampToValueAtTime(a, now + 0.004)
+    env.gain.setTargetAtTime(a * P.s, now + 0.004, P.d / 3)
+    o.connect(env); out.connect(synthOut); o.start(now); m.start(now)
+    const v = { o, m, env, s: P.s }
+    voices.set((ch << 8) | n, v)
+    if (P.s === 0) setTimeout(() => { if (voices.get((ch << 8) | n) === v) synthOff(ch, n) }, P.d * 2000)
+  }
+  function synthOff (ch, n, fast) {
+    const k = (ch << 8) | n, v = voices.get(k); if (!v) return
+    voices.delete(k)
+    const now = ac.currentTime, rel = fast ? 0.015 : 0.25
+    v.env.gain.cancelScheduledValues(now); v.env.gain.setTargetAtTime(0, now, rel / 3)
+    v.o.stop(now + rel * 2); v.m.stop(now + rel * 2)
+  }
+
+  // ================================================================ ECRAN DU NORNS (128 x 64, 16 niveaux)
+  const SW = 128, SH = 64, SC = 8
+  const off = document.createElement('canvas'); off.width = SW; off.height = SH
+  const g = off.getContext('2d')
+  const scr = $('scr'), sg = scr.getContext('2d'); sg.imageSmoothingEnabled = false
+  const grid = document.createElement('canvas'); grid.width = SW * SC; grid.height = SH * SC
+  { const q = grid.getContext('2d'); q.fillStyle = 'rgba(0,0,0,0.42)'
+    for (let x = 0; x <= SW; x++) q.fillRect(x * SC, 0, 1, SH * SC)
+    for (let y = 0; y <= SH; y++) q.fillRect(0, y * SC, SW * SC, 1) }
+  const LV = []
+  for (let l = 0; l < 16; l++) { const v = Math.round(255 * Math.pow(l / 15, 0.8)); LV.push(`rgb(${v},${v},${Math.min(255, Math.round(v * 1.03))})`) }
+  const S = { x: 0, y: 0, lvl: 15, fs: 8, aa: 0 }
+  g.fillStyle = '#000'; g.fillRect(0, 0, SW, SH); g.lineWidth = 1
+  // police pixel du norns (dessinee pour l'emulateur) : capitales 5 px, avance = largeur + 1
+  const NF = {
+    'A':'.#. #.# ### #.# #.#','B':'##. #.# ##. #.# ##.','C':'.## #.. #.. #.. .##','D':'##. #.# #.# #.# ##.','E':'### #.. ##. #.. ###',
+    'F':'### #.. ##. #.. #..','G':'.## #.. #.# #.# .##','H':'#.# #.# ### #.# #.#','I':'### .#. .#. .#. ###','J':'..# ..# ..# #.# .#.',
+    'K':'#.# #.# ##. #.# #.#','L':'#.. #.. #.. #.. ###','M':'#...# ##.## #.#.# #...# #...#','N':'#..# ##.# #.## #..# #..#','O':'.#. #.# #.# #.# .#.',
+    'P':'##. #.# ##. #.. #..','Q':'.#. #.# #.# ##. .##','R':'##. #.# ##. #.# #.#','S':'.## #.. .#. ..# ##.','T':'### .#. .#. .#. .#.',
+    'U':'#.# #.# #.# #.# ###','V':'#.# #.# #.# #.# .#.','W':'#...# #...# #.#.# ##.## #...#','X':'#.# #.# .#. #.# #.#','Y':'#.# #.# .#. .#. .#.','Z':'### ..# .#. #.. ###',
+    'a':'... .## #.# #.# .##','b':'#.. ##. #.# #.# ##.','c':'... .## #.. #.. .##','d':'..# .## #.# #.# .##','e':'... .#. ### #.. .##',
+    'f':'.## #.. ##. #.. #..','g':'... .## #.# .## ..# ##.','h':'#.. ##. #.# #.# #.#','i':'# . # # #','j':'.# .. .# .# .# #.',
+    'k':'#.. #.# ##. #.# #.#','l':'# # # # #','m':'..... ####. #.#.# #.#.# #.#.#','n':'... ##. #.# #.# #.#','o':'... .#. #.# #.# .#.',
+    'p':'... ##. #.# #.# ##. #..','q':'... .## #.# #.# .## ..#','r':'... .## #.. #.. #..','s':'... .## #.. ..# ##.','t':'.#. ### .#. .#. ..#',
+    'u':'... #.# #.# #.# .##','v':'... #.# #.# #.# .#.','w':'..... #.#.# #.#.# #.#.# .#.#.','x':'... #.# .#. .#. #.#','y':'... #.# #.# .## ..# ##.','z':'... ### ..# .#. ###',
+    '0':'### #.# #.# #.# ###','1':'.#. ##. .#. .#. ###','2':'### ..# ### #.. ###','3':'### ..# .## ..# ###','4':'#.# #.# ### ..# ..#',
+    '5':'### #.. ### ..# ###','6':'### #.. ### #.# ###','7':'### ..# ..# .#. .#.','8':'### #.# ### #.# ###','9':'### #.# ### ..# ###',
+    ' ':'.. .. .. .. ..','.':'. . . . #',',':'.. .. .. .. .# #.',':':'. # . # .',';':'.. .# .. .# #.','!':'# # # . #','?':'### ..# .#. ... .#.',
+    '-':'... ... ### ... ...','+':'... .#. ### .#. ...','=':'... ### ... ### ...','_':'... ... ... ... ###','/':'..# ..# .#. #.. #..','\\':'#.. #.. .#. ..# ..#',
+    '|':'# # # # #','(':'.# #. #. #. .#',')':'#. .# .# .# #.','[':'## #. #. #. ##',']':'## .# .# .# ##','{':'.## .#. ##. .#. .##','}':'##. .#. .## .#. ##.',
+    '<':'..# .#. #.. .#. ..#','>':'#.. .#. ..# .#. #..','#':'#.# ### #.# ### #.#','%':'#.# ..# .#. #.. #.#','*':'... #.# .#. #.# ...','&':'.#. #.# .#. #.# .##',
+    "'":'# # . . .','"':'#.# #.# ... ... ...','^':'.#. #.# ... ... ...','~':'.... .#.# #.#. .... ....','`':'#. .# .. .. ..','@':'.##. #..# #.## #... .##.',
+    '$':'.## ##. .#. .## ##.','·':'. . # . .','°':'### #.# ### ... ...','→':'... ..# ### ..# ...','←':'... #.. ### #.. ...','↑':'.#. ### .#. .#. .#.','↓':'.#. .#. .#. ### .#.',
+    '♪':'.## .#. .#. ##. ##.','•':'... .#. ### .#. ...','█':'### ### ### ### ###','▮':'### ### ### ### ###','■':'### ### ### ### ###','□':'### #.# #.# #.# ###'
+  }
+  const NG = {}
+  for (const [k, v] of Object.entries(NF)) { const rows = v.split(' '); const px = []
+    rows.forEach((r, y) => { for (let x = 0; x < r.length; x++) if (r[x] === '#') px.push(x, y) })
+    NG[k] = { w: rows[0].length, px } }
+  function glyph (ch) {
+    let q = NG[ch]; if (q) return q
+    const u = ch.normalize('NFD').replace(/[̀-ͯ]/g, '')
+    q = NG[u] || NG[u.toUpperCase()] || NG['?']
+    NG[ch] = q; return q
+  }
+  const fscale = () => S.fs >= 24 ? 4 : S.fs >= 12 ? 2 : 1
+  function txtW (s) { const k = fscale(); let w = 0; for (const ch of s) w += (glyph(ch).w + 1) * k; return Math.max(0, w - k) }
+  function txtDraw (s, x, y) {
+    const k = fscale(); let cx = Math.round(x); const y0 = Math.round(y) - 5 * k
+    for (const ch of s) { const q = glyph(ch); const p = q.px
+      for (let i = 0; i < p.length; i += 2) g.fillRect(cx + p[i] * k, y0 + p[i + 1] * k, k, k)
+      cx += (q.w + 1) * k }
+    return cx
+  }
+  function blit () {
+    sg.fillStyle = '#000'; sg.fillRect(0, 0, scr.width, scr.height)
+    sg.drawImage(off, 0, 0, SW * SC, SH * SC)
+    sg.drawImage(grid, 0, 0)
+  }
+
+  // ================================================================ LUA (Fengari) : le vrai script tourne dans ce norns virtuel
+  const { lua, lauxlib, lualib, to_luastring, to_jsstring } = fengari
+  let L = null
+  const LS = {}
+  const ls = s => LS[s] || (LS[s] = to_luastring(s))
+  // l = l'etat Lua qui appelle (le fil principal OU une coroutine d'horloge)
+  const num = (l, i, d) => { const t = lua.lua_type(l, i); return (t === lua.LUA_TNUMBER) ? lua.lua_tonumber(l, i) : (t === lua.LUA_TBOOLEAN ? (lua.lua_toboolean(l, i) ? 1 : 0) : d) }
+  const str = (l, i) => { const t = lua.lua_type(l, i); if (t === lua.LUA_TSTRING || t === lua.LUA_TNUMBER) return lua.lua_tojsstring(l, i); return t === lua.LUA_TNIL || t === lua.LUA_TNONE ? '' : to_jsstring(lua.lua_typename(l, t)) }
+  function pushStr (l, s) { if (s == null) lua.lua_pushnil(l); else lua.lua_pushstring(l, to_luastring(s)) }
+  function reg (name, fn) { lua.lua_pushjsfunction(L, fn); lua.lua_setfield(L, -2, ls(name)) }
+  function luaCall (fname, a, b) {
+    if (!L) return
+    lua.lua_getglobal(L, ls('__norns_call')); pushStr(L, fname)
+    if (a === undefined) lua.lua_pushnil(L); else lua.lua_pushnumber(L, a)
+    if (b === undefined) lua.lua_pushnil(L); else lua.lua_pushnumber(L, b)
+    if (lua.lua_pcall(L, 3, 0, 0) !== lua.LUA_OK) { clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1) }
+    scFlush()
+  }
+  function luaCall2 (fname, ...args) {
+    if (!L) return
+    lua.lua_getglobal(L, ls(fname))
+    for (const a of args) lua.lua_pushnumber(L, a)
+    if (lua.lua_pcall(L, args.length, 0, 0) !== lua.LUA_OK) { clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1) }
+    scFlush()
+  }
+  function luaMidiPorts () {
+    lua.lua_getglobal(L, ls('__midi_ports'))
+    lua.lua_createtable(L, 16, 0)
+    mports.forEach((p, i) => { pushStr(L, p.name); lua.lua_rawseti(L, -2, i + 1) })
+    if (lua.lua_pcall(L, 1, 0, 0) !== lua.LUA_OK) { clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1) }
+  }
+  const T0 = performance.now()
+  let tempo = 120
+  function luaInit () {
+    L = lauxlib.luaL_newstate()
+    lualib.luaL_openlibs(L)
+    // ---- _JS : le materiel
+    lua.lua_newtable(L)
+    reg('time', l => { lua.lua_pushnumber(l, (performance.now() - T0) / 1000); return 1 })
+    reg('log', l => { clog(str(l, 1), 'p'); return 0 })
+    reg('err', l => { clog(str(l, 1), 'e'); return 0 })
+    reg('fs_read', l => { pushStr(l, vfs.read(str(l, 1))); return 1 })
+    reg('fs_write', l => { vfs.write(str(l, 1), str(l, 2)); return 0 })
+    reg('fs_exists', l => { lua.lua_pushboolean(l, vfs.exists(str(l, 1))); return 1 })
+    reg('fs_remove', l => { lua.lua_pushboolean(l, vfs.remove(str(l, 1))); return 1 })
+    reg('sc', l => { scQ.push([str(l, 1), num(l, 2, 0), num(l, 3, 0), num(l, 4, 0)]); return 0 })
+    reg('sc_read', l => { scRead(str(l, 1), num(l, 2, 0), num(l, 3, 0), num(l, 4, -1), num(l, 5, 1), num(l, 6, 0), num(l, 7, 1)); return 0 })
+    reg('sc_write', l => { scFlush(); scWrite(str(l, 1), num(l, 2, 0), num(l, 3, -1), num(l, 4, 1)); return 0 })
+    reg('audio', l => { audioCmd(str(l, 1), num(l, 2, 0), num(l, 3, 0)); return 0 })
+    reg('poll', l => { lua.lua_pushnumber(l, pollValue(str(l, 1))); return 1 })
+    reg('midi_send', l => { midiSend(num(l, 1, 1), num(l, 2, 0), num(l, 3, -1), num(l, 4, -1)); return 0 })
+    reg('prompt', l => { pushStr(l, window.prompt(str(l, 1), str(l, 2))); return 1 })
+    reg('tempo', l => { tempo = num(l, 1, 120); return 0 })
+    reg('src', l => { const n = str(l, 1).replace(/\.lua$/, ''); pushStr(l, LUA_SRC[n] != null ? LUA_SRC[n] : null); return 1 })
+    lua.lua_setglobal(L, ls('_JS'))
+    // ---- screen : directement en JS (rapide)
+    lua.lua_newtable(L)
+    reg('clear', l => { g.fillStyle = '#000'; g.fillRect(0, 0, SW, SH); g.beginPath(); g.fillStyle = g.strokeStyle = LV[S.lvl]; return 0 })
+    reg('level', l => { S.lvl = Math.max(0, Math.min(15, Math.round(num(l, 1, 15)))); g.fillStyle = g.strokeStyle = LV[S.lvl]; return 0 })
+    reg('move', l => { S.x = num(l, 1, 0); S.y = num(l, 2, 0); g.moveTo(S.x, S.y); return 0 })
+    reg('move_rel', l => { S.x += num(l, 1, 0); S.y += num(l, 2, 0); g.moveTo(S.x, S.y); return 0 })
+    reg('line', l => { S.x = num(l, 1, 0); S.y = num(l, 2, 0); g.lineTo(S.x, S.y); return 0 })
+    reg('line_rel', l => { S.x += num(l, 1, 0); S.y += num(l, 2, 0); g.lineTo(S.x, S.y); return 0 })
+    reg('rect', l => { const x = num(l, 1, 0), y = num(l, 2, 0); g.rect(x, y, num(l, 3, 0), num(l, 4, 0)); S.x = x; S.y = y; return 0 })
+    reg('circle', l => { const x = num(l, 1, 0), y = num(l, 2, 0), r = Math.max(0, num(l, 3, 1)); g.arc(x, y, r, 0, Math.PI * 2); S.x = x + r; S.y = y; return 0 })
+    reg('arc', l => { const x = num(l, 1, 0), y = num(l, 2, 0), r = Math.max(0, num(l, 3, 1)), a2 = num(l, 5, 0); g.arc(x, y, r, num(l, 4, 0), a2); S.x = x + r * Math.cos(a2); S.y = y + r * Math.sin(a2); return 0 })
+    reg('curve', l => { g.bezierCurveTo(num(l, 1, 0), num(l, 2, 0), num(l, 3, 0), num(l, 4, 0), num(l, 5, 0), num(l, 6, 0)); S.x = num(l, 5, 0); S.y = num(l, 6, 0); return 0 })
+    reg('close', l => { g.closePath(); return 0 })
+    reg('fill', l => { g.fill(); g.beginPath(); return 0 })
+    reg('stroke', l => { g.stroke(); g.beginPath(); return 0 })
+    reg('pixel', l => { g.rect(Math.floor(num(l, 1, 0)), Math.floor(num(l, 2, 0)), 1, 1); return 0 })
+    reg('line_width', l => { g.lineWidth = Math.max(0.5, num(l, 1, 1)); return 0 })
+    reg('line_cap', l => 0); reg('line_join', l => 0); reg('ping', l => 0); reg('font_face', l => 0)
+    reg('font_size', l => { S.fs = num(l, 1, 8); return 0 })
+    reg('aa', l => { S.aa = num(l, 1, 0); return 0 })
+    reg('save', l => { g.save(); return 0 }); reg('restore', l => { g.restore(); return 0 })
+    reg('text', l => { S.x = txtDraw(str(l, 1), S.x, S.y); g.moveTo(S.x, S.y); return 0 })
+    reg('text_right', l => { const s = str(l, 1); txtDraw(s, S.x - txtW(s), S.y); return 0 })
+    reg('text_center', l => { const s = str(l, 1); txtDraw(s, S.x - txtW(s) / 2, S.y); return 0 })
+    reg('text_extents', l => { lua.lua_pushnumber(l, txtW(str(l, 1))); lua.lua_pushnumber(l, 5 * fscale()); return 2 })
+    reg('update', l => { blit(); return 0 })
+    lua.lua_setglobal(L, ls('screen'))
+    // ---- runtime norns (Lua) puis le script
+    if (!runChunk(LUA_SRC.__shim, '@norns_virtuel.lua')) return false
+    luaMidiPorts()
+    lua.lua_getglobal(L, ls('__norns_boot')); pushStr(L, MAIN_SCRIPT)
+    if (lua.lua_pcall(L, 1, 0, 0) !== lua.LUA_OK) { clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1) }
+    scFlush()
+    return true
+  }
+  function runChunk (src, name) {
+    if (lauxlib.luaL_loadbuffer(L, to_luastring(src), null, to_luastring(name)) !== lua.LUA_OK || lua.lua_pcall(L, 0, 0, 0) !== lua.LUA_OK) {
+      clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1); return false
+    }
+    return true
+  }
+  let ticking = false, tickErrs = 0
+  function tick () {
+    if (!L || ticking) return
+    ticking = true
+    lua.lua_getglobal(L, ls('__norns_tick'))
+    if (lua.lua_pcall(L, 0, 0, 0) !== lua.LUA_OK) { if (tickErrs++ < 20) clog(lua.lua_tojsstring(L, -1), 'e'); lua.lua_pop(L, 1) }
+    scFlush()
+    ticking = false
+  }
+
+  // ================================================================ BOUTONS ET ENCODEURS
+  const keyDown = [false, false, false, false]
+  function key (n, z) {
+    if (keyDown[n] === !!z) return
+    keyDown[n] = !!z; $('k' + n).classList.toggle('down', !!z)
+    luaCall('key', n, z ? 1 : 0)
+  }
+  const encAng = [0, 0, 0, 0]
+  function enc (n, d) {
+    encAng[n] += d * 18; $('e' + n).querySelector('i').style.transform = `rotate(${encAng[n]}deg)`
+    luaCall('enc', n, d)
+  }
+  for (const n of [1, 2, 3]) {
+    const k = $('k' + n)
+    k.addEventListener('pointerdown', e => { e.preventDefault(); k.setPointerCapture(e.pointerId); key(n, 1) })
+    k.addEventListener('pointerup', () => key(n, 0)); k.addEventListener('pointercancel', () => key(n, 0))
+    const e = $('e' + n); let acc = 0, dragY = null
+    e.addEventListener('wheel', ev => { ev.preventDefault(); acc += ev.deltaY; const st = ev.deltaMode === 1 ? 1 : 40
+      while (Math.abs(acc) >= st) { const s = acc > 0 ? -1 : 1; enc(n, s); acc += s * st } }, { passive: false })
+    e.addEventListener('pointerdown', ev => { e.setPointerCapture(ev.pointerId); dragY = ev.clientY })
+    e.addEventListener('pointermove', ev => { if (dragY == null) return; const dy = dragY - ev.clientY
+      if (Math.abs(dy) >= 7) { const s = Math.sign(dy) * Math.floor(Math.abs(dy) / 7); enc(n, s); dragY -= s * 7 } })
+    e.addEventListener('pointerup', () => { dragY = null }); e.addEventListener('pointercancel', () => { dragY = null })
+  }
+  const KMAP = { ArrowLeft: [1, -1], ArrowRight: [1, 1], q: [2, -1], w: [2, 1], a: [3, -1], s: [3, 1] }
+  document.addEventListener('keydown', e => {
+    if (e.target.tagName === 'INPUT' || e.ctrlKey || e.metaKey || e.altKey) return
+    if (['1', '2', '3'].includes(e.key)) { e.preventDefault(); if (!e.repeat) key(+e.key, 1); return }
+    const m = KMAP[e.key] || KMAP[e.key.toLowerCase()]
+    if (m) { e.preventDefault(); enc(m[0], m[1]) }
+  })
+  document.addEventListener('keyup', e => { if (['1', '2', '3'].includes(e.key)) key(+e.key, 0) })
+  window.addEventListener('blur', () => { for (const n of [1, 2, 3]) key(n, 0) })
+
+  // ================================================================ IMPORT : tes sons -> une banque (48 grains, comme le corpus capte)
+  function fft (re, im) {
+    const n = re.length
+    for (let i = 1, j = 0; i < n; i++) { let b = n >> 1; for (; j & b; b >>= 1) j ^= b; j ^= b; if (i < j) { [re[i], re[j]] = [re[j], re[i]]; [im[i], im[j]] = [im[j], im[i]] } }
+    for (let len = 2; len <= n; len <<= 1) {
+      const a = -2 * Math.PI / len, wr = Math.cos(a), wi = Math.sin(a)
+      for (let i = 0; i < n; i += len) { let cr = 1, ci = 0
+        for (let j = 0; j < len / 2; j++) {
+          const ur = re[i + j], ui = im[i + j], k = i + j + len / 2
+          const vr = re[k] * cr - im[k] * ci, vi = re[k] * ci + im[k] * cr
+          re[i + j] = ur + vr; im[i + j] = ui + vi; re[k] = ur - vr; im[k] = ui - vi
+          const t = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = t } }
+    }
+  }
+  function grainFeatures (x, sr) {
+    const att = Math.exp(Math.log(0.01) / (0.005 * sr)), rel = Math.exp(Math.log(0.01) / (0.12 * sr))
+    let env = 0, se = 0
+    for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); env = a > env ? a + (env - a) * att : a + (env - a) * rel; se += env }
+    const rms = se / Math.max(1, x.length)
+    const N = 2048, st = Math.max(0, Math.min(x.length - N, Math.floor(x.length * 0.15)))
+    const seg = new Float32Array(N); for (let i = 0; i < N && st + i < x.length; i++) seg[i] = x[st + i]
+    const freq = detectPitch(seg, sr)
+    const re = new Float64Array(N), im = new Float64Array(N)
+    for (let i = 0; i < N; i++) re[i] = seg[i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (N - 1)))
+    fft(re, im)
+    let sm = 0, sfm = 0, slog = 0, sp = 0
+    for (let k = 1; k < N / 2; k++) { const p = re[k] * re[k] + im[k] * im[k] + 1e-12, m = Math.sqrt(p); sm += m; sfm += m * k * sr / N; slog += Math.log(p); sp += p }
+    const n = N / 2 - 1
+    return { rms, freq, centroid: sm > 0 ? sfm / sm : 0, flatness: Math.exp(slog / n) / (sp / n) }
+  }
+  function findGrains (x, sr) {
+    const hop = Math.floor(sr * 0.01), nH = Math.floor(x.length / hop), e = new Float32Array(nH)
+    for (let h = 0; h < nH; h++) { let s = 0; for (let i = h * hop; i < (h + 1) * hop; i++) s += x[i] * x[i]; e[h] = Math.sqrt(s / hop) }
+    const sorted = Array.from(e).sort((a, b) => a - b), floor = Math.max(0.004, sorted[Math.floor(nH * 0.95)] * 0.08)
+    const ons = []; let avg = 0, last = -100
+    for (let h = 0; h < nH; h++) {
+      if (e[h] > floor && e[h] > avg * 1.8 + 0.002 && h - last >= 8) { ons.push(h); last = h }
+      avg = avg * 0.85 + e[h] * 0.15
+    }
+    // trop peu d'attaques (son tenu) : on ajoute des coupes regulieres dans les zones sonores
+    if (ons.length < 48) {
+      const step = Math.max(25, Math.floor(nH / 60))
+      for (let h = 0; h < nH; h += step) if (e[h] > floor && !ons.some(o => Math.abs(o - h) < 12)) ons.push(h)
+      ons.sort((a, b) => a - b)
+    }
+    let pick = ons
+    if (ons.length > 48) { pick = []; for (let i = 0; i < 48; i++) pick.push(ons[Math.floor(i * ons.length / 48)]) }
+    const out = []
+    for (let i = 0; i < pick.length; i++) {
+      const s = pick[i] * hop
+      const nextOn = (ons[ons.indexOf(pick[i]) + 1] || nH) * hop
+      let end = Math.min(nextOn, s + Math.floor(1.2 * sr), x.length)
+      for (let h = Math.floor(s / hop) + 6; h * hop < end; h++) if (e[h] < floor) { end = h * hop; break }   // le son s'eteint
+      if (end - s >= Math.floor(0.06 * sr)) out.push([s, end])
+    }
+    return out
+  }
+  async function importBank (n, files) {
+    if (!ac) return
+    bankBusy[n] = 'ANALYSE...'; paintBanks(true)
+    try {
+      const sr = ac.sampleRate, parts = []
+      let total = 0
+      for (const f of files) {
+        const b = await ac.decodeAudioData(await f.arrayBuffer())
+        const m = new Float32Array(b.length)
+        for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < m.length; i++) m[i] += d[i] / b.numberOfChannels }
+        parts.push(m); total += m.length + Math.floor(sr * 0.3)
+        if (total > sr * 900) break
+      }
+      const x = new Float32Array(total); let o = 0
+      for (const p of parts) { x.set(p.subarray(0, Math.min(p.length, x.length - o)), o); o += p.length + Math.floor(sr * 0.3); if (o >= x.length) break }
+      let pk = 0; for (let i = 0; i < x.length; i++) pk = Math.max(pk, Math.abs(x[i]))
+      if (pk > 0) { const gn = 0.5 / pk; for (let i = 0; i < x.length; i++) x[i] *= gn }
+      const gr = findGrains(x, sr).slice(0, 48)
+      if (!gr.length) { bankBusy[n] = 'RIEN ENTENDU'; paintBanks(true); setTimeout(() => { delete bankBusy[n]; paintBanks(true) }, 2500); return }
+      const buf = new Float32Array(Math.floor(sr * 2 * gr.length)), ents = []
+      gr.forEach(([s, e], i) => {
+        const len = e - s, seg = x.slice(s, e), fd = Math.min(Math.floor(sr * 0.005), len >> 2)
+        for (let k = 0; k < fd; k++) { seg[k] *= k / fd; seg[len - 1 - k] *= k / fd }
+        buf.set(seg, Math.floor(i * 2 * sr))
+        const ft = grainFeatures(seg, sr)
+        ents.push(`  [${i + 1}] = { slot = ${i + 1}, duration = ${(len / sr).toFixed(4)}, rms = ${ft.rms.toFixed(5)}, freq = ${(ft.freq || 0).toFixed(2)}, centroid = ${ft.centroid.toFixed(1)}, flatness = ${ft.flatness.toFixed(4)} }`)
+      })
+      const base = '/home/we/dust/data/TEAMMATE.POTO/bank' + n
+      vfs.writeBin(base + '.wav', wavEncode(buf, sr))
+      vfs.write(base + '.data', `return {\n corpus = {\n${ents.join(',\n')}\n },\n head = ${(gr.length % 48) + 1},\n count = ${gr.length},\n}\n`)
+      clog(`banque ${n} : ${gr.length} grains importes (${files.length} fichier${files.length > 1 ? 's' : ''})`, 'p')
+    } catch (e) { clog('import : ' + e, 'e') }
+    delete bankBusy[n]; paintBanks(true)
+  }
+
+  // ================================================================ PANNEAU
+  const bankBusy = {}
+  let pendingBank = 0
+  $('filein').onchange = e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length && pendingBank) importBank(pendingBank, fs) }
+  function bankInfo (n) {
+    const s = vfs.read('/home/we/dust/data/TEAMMATE.POTO/bank' + n + '.data')
+    if (s == null) return null
+    const m = s.match(/\["count"\]\s*=\s*(\d+)/) || s.match(/\bcount\s*=\s*(\d+)/)
+    return { count: m ? +m[1] : 0, wav: vfs.exists('/home/we/dust/data/TEAMMATE.POTO/bank' + n + '.wav') }
+  }
+  function paintBanks (force) {
+    if (!force && !filesDirty) return
+    filesDirty = false
+    const box = $('banks')
+    if (!box.children.length) {
+      for (let n = 1; n <= 8; n++) {
+        const d = document.createElement('div'); d.className = 'bank'; d.id = 'bank' + n
+        d.innerHTML = `<div class="top"><canvas class="tx"></canvas><canvas class="tx"></canvas></div><div class="row">
+          <button class="mini" data-a="imp" data-l="{E073} IMPORTER"></button><button class="mini" data-a="load" data-l="{E122} CHARGER"></button>
+          <button class="mini" data-a="wav" data-l="WAV"></button><button class="mini" data-a="del" data-l="X"></button></div>`
+        d.querySelectorAll('button').forEach(b => { paintBtn(b); b.onclick = () => bankAct(n, b.dataset.a) })
+        box.appendChild(d)
+      }
+    }
+    for (let n = 1; n <= 8; n++) {
+      const d = $('bank' + n), info = bankInfo(n), [t1, t2] = d.querySelectorAll('.top canvas')
+      d.classList.toggle('full', !!info)
+      paintTx(t1, `{${CODES[(n * 37) % CODES.length]}} BANQUE ${n}`, info ? 'w' : 'g', 1.8)
+      paintTx(t2, bankBusy[n] || (info ? `${info.count} GRAINS` : 'VIDE'), bankBusy[n] ? 'o' : (info ? 'c' : 'g'), 1.6)
+      d.querySelectorAll('button').forEach(b => { if (b.dataset.a !== 'imp') b.disabled = !info || !L })
+      d.querySelector('[data-a=imp]').disabled = !ac
+    }
+  }
+  function bankAct (n, a) {
+    const base = '/home/we/dust/data/TEAMMATE.POTO/bank' + n
+    if (a === 'imp') { pendingBank = n; $('filein').click() }
+    else if (a === 'load') { luaCall('bk_load', n); luaCall('redraw') }
+    else if (a === 'del') { if (confirm(`Effacer la banque ${n} ? (definitif)`)) { luaCall('bk_delete', n); vfs.remove(base + '.wav'); vfs.remove(base + '.data') } }
+    else if (a === 'wav') vfs.readBin(base + '.wav').then(ab => { if (!ab) return
+      const u = URL.createObjectURL(new Blob([ab], { type: 'audio/wav' })), l = document.createElement('a')
+      l.href = u; l.download = `TEAMMATE_banque${n}.wav`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 4000) })
+  }
+  function paintMidi () {
+    const box = $('midis'); box.innerHTML = ''
+    const lines = mports.map((p, i) => [`D${i + 1} · ${p.name}${p.synth ? '' : p.out ? '' : ' (ENTREE)'}`, p.synth ? 'c' : 'w'])
+    if (!navigator.requestMIDIAccess) lines.push(['PAS DE MIDI MATERIEL ICI (CHROME / EDGE)', 'g'])
+    else if (!midiAcc) lines.push(['MIDI MATERIEL : AUTORISATION ?', 'g'])
+    lines.push(['{E122:o} PAGES ROUTE : COCHE LE DEVICE', 'gl'])
+    for (const [s, col] of lines) { const c = document.createElement('canvas'); c.className = 'tx'; box.appendChild(c); paintTx(c, s, col, 1.6); const gp = document.createElement('div'); gp.style.height = '5px'; box.appendChild(gp) }
+  }
+  $('ingain').oninput = e => { const v = +e.target.value; if (inGain) inGain.gain.setTargetAtTime(0.5 * v, ac.currentTime, 0.02); paintTx($('ingv'), 'X' + v.toFixed(2), 'w', 1.8) }
+  $('vol').oninput = e => { const v = +e.target.value; if (master) master.gain.setTargetAtTime(v, ac.currentTime, 0.02); paintTx($('volv'), Math.round(v * 100) + ' %', 'w', 1.8) }
+  $('mon').onclick = () => { monUser = !monUser; setOn($('mon'), monUser); applyRev() }
+  $('srcbtn').onclick = () => $('srcin').click()
+  $('srcin').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = ''; if (!f || !ac) return
+    try {
+      const b = await ac.decodeAudioData(await f.arrayBuffer())
+      if (srcNode) try { srcNode.stop() } catch (x) {}
+      srcNode = ac.createBufferSource(); srcNode.buffer = b; srcNode.loop = true; srcNode.connect(inGain); srcNode.start()
+      setOn($('srcbtn'), true); clog('entree : ' + f.name + ' (en boucle)', 'p')
+    } catch (x) { clog('fichier illisible : ' + x, 'e') }
+  }
+  $('srcstop').onclick = () => { if (srcNode) { try { srcNode.stop() } catch (x) {} srcNode = null } setOn($('srcbtn'), false) }
+  $('wipe').onclick = async () => { if (confirm('Effacer TOUS les reglages et TOUTES les banques de ce norns virtuel ? (definitif)')) { await vfs.wipe(); location.reload() } }
+
+  let titleBorn = performance.now(), titleK = ''
+  function paintTitle () {
+    const el = $('t_title'), now = performance.now()
+    if (now - titleBorn > 6000 + Math.random() * 4000) titleBorn = now
+    const age = now - titleBorn, ph = age < DEC_MS ? Math.floor(age / 70) : -1
+    const d = DPR(), key = ph + '|' + d
+    if (key === titleK) return
+    titleK = key
+    const ss = 30, p = 2.6, ap = 1.1, tw = textW('TEAMMATE.POTO', p), w = ss + 10 + tw + 12 + AR_W * ap + 2, h = Math.max(ss, AR_H * ap) + 4
+    el.width = Math.ceil(w * d); el.height = Math.ceil(h * d); el.style.width = w + 'px'; el.style.height = h + 'px'
+    const q = el.getContext('2d'); q.setTransform(d, 0, 0, d, 0, 0); q.clearRect(0, 0, w, h)
+    signAt(q, decoded('E113', titleBorn, 7), 1, (h - ss) / 2, ss, 'c')
+    dtext(q, 'TEAMMATE.POTO', ss + 10, (h - 7 * p) / 2, p, 'w')
+    drawAr(q, ss + 10 + tw + 12, (h - AR_H * ap) / 2, ap, 'o')
+  }
+  function paintBoot (msg) {
+    paintTx($('boot_t'), '{E113} TEAMMATE.POTO · NORNS VIRTUEL', 'w', 2.6)
+    paintTx($('boot_s'), msg || 'MICRO + CHROME / EDGE CONSEILLES', 'gl', 1.6)
+  }
+  function status () {
+    if (!L) { paintTx($('status'), '{E0E3} ÉTEINT', 'g', 1.8); paintTx($('status2'), ' ', 'g', 1.5); return }
+    paintTx($('status'), `{E0E8} EN MARCHE · ${Math.round(tempo)} BPM`, 'c', 1.8)
+    paintTx($('status2'), `${micOK ? 'MICRO OK' : 'SANS MICRO'} · ${nodeOK ? 'SOFTCUT OK' : 'SANS SOFTCUT'}${nodeOK === 'script' ? '*' : ''} · ${mports.length} MIDI`, 'gl', 1.5)
+  }
+  paintTx($('t_sig'), '{E0E8:g}{E188:g}{E189:g} PIGEONS STUDIO · NSDOS', 'g', 1.6)
+  paintTx($('hint'), '{E073:o} 1 2 3 = K1 K2 K3 · <- -> = E1 · Q W = E2 · A S = E3 · GARDE CET ONGLET AU PREMIER PLAN', 'gl', 1.5)
+  document.querySelectorAll('canvas.tx[data-s]').forEach(el => paintTx(el, el.dataset.s, el.dataset.s.startsWith('#') ? 'gl' : null))
+  document.querySelectorAll('button[data-l]').forEach(b => paintBtn(b))
+  paintTx($('ingv'), 'X1.00', 'w', 1.8); paintTx($('volv'), '90 %', 'w', 1.8)
+  paintBoot(); paintTitle(); midiScan()
+  g.fillStyle = '#000'; g.fillRect(0, 0, SW, SH); blit()
+
+  function frame () {
+    tickSigns(); paintTitle(); status(); paintBanks()
+    dgaugeTx($('inmeter'), 24, 2.6, Math.min(1, Math.sqrt(A.amp * 4)), A.amp > 0.008 ? 'c' : 'g')
+    if (outAn) { outAn.getFloatTimeDomainData(obuf); let pk = 0; for (let i = 0; i < obuf.length; i++) pk = Math.max(pk, Math.abs(obuf[i])); outPeak = Math.max(pk, outPeak * 0.9) }
+    dgaugeTx($('outmeter'), 24, 2.6, Math.min(1, Math.sqrt(outPeak)), outPeak > 0.9 ? 'o' : 'c')
+    requestAnimationFrame(frame)
+  }
+  requestAnimationFrame(frame)
+  // acces de diagnostic (console du navigateur) : TEAMMATE_EMU.lua("print(count)")
+  window.TEAMMATE_EMU = { get amp () { return A.amp }, get out () { return outPeak },
+    lua (code) { if (!L) return 'eteint'; if (lauxlib.luaL_loadstring(L, to_luastring(code)) !== lua.LUA_OK || lua.lua_pcall(L, 0, 1, 0) !== lua.LUA_OK) { const e = lua.lua_tojsstring(L, -1); lua.lua_pop(L, 1); return 'ERR ' + e }
+      const r = lua.lua_type(L, -1) === lua.LUA_TNIL ? null : lua.lua_tojsstring(L, -1); lua.lua_pop(L, 1); scFlush(); return r } }
+
+  $('go').onclick = async () => {
+    $('go').disabled = true; paintBoot('DEMARRAGE...')
+    await vfs.init()
+    try { await audioInit() } catch (e) { clog('audio : ' + e, 'e') }
+    midiInit()
+    if (!luaInit()) { paintBoot('ERREUR AU DEMARRAGE (VOIR LA CONSOLE)'); $('go').disabled = false; return }
+    $('boot').remove()
+    setInterval(tick, 4)
+    window.addEventListener('pagehide', () => luaCall('cleanup'))
+    filesDirty = true
+    clog('norns virtuel pret · le script tourne en vrai (Lua) · tes reglages et banques restent dans ce navigateur', 'p')
+  }
+})()
+</script>
+</body>
+</html>

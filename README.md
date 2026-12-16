@@ -10,11 +10,13 @@
 | | Version | Lien / Link |
 |---|---|---|
 | 🎛 | **NORNS** — le script complet pour le Monome Norns / the full Monome Norns script | **[TEAMMATE.POTO_norns.zip](https://github.com/kirikoodes/Teammate/releases/latest/download/TEAMMATE.POTO_norns.zip)** |
-| 💻 | **HTML** — sur ordinateur, PC ou Mac, sans rien installer / on a computer, PC or Mac, nothing to install | **[TEAMMATE.POTO_HTML.zip](https://github.com/kirikoodes/Teammate/releases/latest/download/TEAMMATE.POTO_HTML.zip)** |
+| 💻 | **HTML** — un norns virtuel sur ordinateur, PC ou Mac, sans rien installer / a virtual norns on a computer, PC or Mac, nothing to install | **[TEAMMATE.POTO_HTML.zip](https://github.com/kirikoodes/Teammate/releases/latest/download/TEAMMATE.POTO_HTML.zip)** |
 
 **Norns** — dans maiden / in maiden : `;install https://github.com/kirikoodes/Teammate`, puis / then SYSTEM > RESTART. Ou copier le dossier du zip dans / or copy the zip's folder into `dust/code/` (voir / see `INSTALLER.txt`).
 
-**HTML** — dézipper, ouvrir `TEAMMATE.POTO.html` avec **Chrome** ou **Edge**, autoriser le micro / unzip, open `TEAMMATE.POTO.html` with **Chrome** or **Edge**, allow the microphone. *(Safari : pas de MIDI / no MIDI.)*
+**HTML** — dézipper, ouvrir `TEAMMATE.POTO.html` avec **Chrome** ou **Edge**, autoriser le micro / unzip, open `TEAMMATE.POTO.html` with **Chrome** or **Edge**, allow the microphone. Le vrai script du Norns tourne dans la page (aucun Norns nécessaire) : micro, corpus, banques de sons à importer, synthé intégré / the real Norns script runs in the page (no Norns needed): mic, corpus, importable sound banks, built-in synth. *(Safari : pas de MIDI matériel / no hardware MIDI.)*
+
+*Reconstruire la version HTML après une mise à jour du script / rebuild the HTML after a script update :* `python -X utf8 tools/html_emu/build_html.py`
 
 Toutes les versions / all versions : [Releases](https://github.com/kirikoodes/Teammate/releases)
 
