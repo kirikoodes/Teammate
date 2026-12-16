@@ -2387,6 +2387,7 @@ local function build_phrase(strategy, ref_n)
   ref_n = ref_n or 2
   local n_min = math.max(PHRASE_MIN, math.floor(ref_n * 0.5))
   local n_max = math.min(PHRASE_MAX, ref_n + 2)
+  if n_min > n_max then n_min = n_max end                   -- phrase longue (>= 14 notes) : plage vide sinon -> reponse sautee
   local n = math.random(n_min, n_max)
   if style.on then n = style.n(n) end                       -- STYLE : longueur de phrase a ta maniere
   if strategy == "SPARSE"        then n = math.min(n, 2) end
